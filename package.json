@@ -1,0 +1,16 @@
+{
+  "name": "agentfabric-local",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.21" },
+  "scripts": {
+    "start": "node master.ts",
+    "worker": "node worker.ts --serve",
+    "test": "node --test test.ts",
+    "check": "tsc --noEmit --strict --target es2023 --module nodenext --allowImportingTsExtensions *.ts"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "typescript": "5.9.3"
+  }
+}

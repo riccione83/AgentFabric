@@ -1,0 +1,176 @@
+import { chat, selectTeam, pairingPrompt, type Member } from './tui.ts';
+import { readPrompt } from './prompt.ts';
+import { cursorTo, moveCursor, clearScreenDown } from 'node:readline';
+import { stripVTControlCharacters as clean } from 'node:util';
+import { createInterface } from 'node:readline/promises';
+import { pair, takeSession } from './lan.ts';
+import { discover, type NodeInfo } from './discovery.ts';
+import { agent, collaborate, run, probe, workerTimeout } from './agent.ts';
+import { orchestrate, selection, targets, type Phase } from './fabric.ts';
+
+const [goal, spec = 'codex', host, extra] = process.argv.slice(2);
+const out = process.stderr;
+
+function dashboard(labels: string[]) {
+  const rows = ['codex', ...labels].map((label, i) => ({
+    label, name: i ? 'Worker ' + i : 'Atlas', phase: 'waiting', start: Date.now(), end: 0, task: '',
+  }));
+  let drawn = false;
+  function line(row: typeof rows[number]) {
+    const seconds = Math.floor(((row.end || Date.now()) - row.start) / 1000);
+    return `${row.name.padEnd(10)} ${row.phase.padEnd(11)} ${seconds}s  ${row.label}  ${row.task}`;
+  }
+  function paint() {
+    if (drawn) {
+      moveCursor(out, 0, -rows.length);
+      cursorTo(out, 0);
+      clearScreenDown(out);
+    }
+    out.write(rows.map(row => line(row).slice(0, Math.max(1, out.columns - 1))).join('\n') + '\n');
+    drawn = true;
+  }
+  const timer = out.isTTY ? setInterval(paint, 1000) : undefined;
+  function update(index: number, phase: Phase, name?: string, task?: string) {
+    if (phase === 'heartbeat') return;
+    const row = rows[index];
+    if (name) row.name = name;
+    if (task) row.task = clean(task).replace(/[^ -~À-ÿ]/g, ' ').replace(/ +/g, ' ');
+    if (phase === 'working') {
+      row.start = Date.now();
+      rows[0].phase = 'waiting';
+    }
+    if (phase === 'error' || phase === 'completed') row.end = Date.now();
+    if (phase === 'synthesis') {
+      for (const other of rows) {
+        if (other.phase === 'waiting') {
+          other.phase = 'idle';
+          other.end = other.start;
+        }
+      }
+    }
+    row.phase = phase;
+    if (out.isTTY) paint();
+    else console.error(line(row));
+  }
+  return { update, stop: () => clearInterval(timer) };
+}
+
+
+
+async function ask(question: string, team: Member[], history?: string) {
+  const labels = team.map(item => item.label);
+  const status = dashboard(labels);
+  try {
+    const answer = await orchestrate(question, prompt => agent('codex', prompt),
+      team.map(item => item.execute), status.update, history === undefined ? undefined : { labels, history });
+    console.error('\nAtlas · final answer');
+    console.log(clean(answer));
+    return answer;
+  } catch (error) {
+    status.update(0, 'error');
+    throw error;
+  } finally {
+    status.stop();
+  }
+}
+
+function localTeam(spec: string, host?: string): Member[] {
+  return targets(spec, host).map(({ label, command: [command, args] }) => ({
+    label,
+    edit: command === process.execPath ? ((prompt, _, signal) => agent(args[1], prompt, undefined, signal)) : undefined,
+    execute: (task, feedback, signal) => command === process.execPath
+      ? collaborate(task, args[1], feedback, signal)
+      : run(command, args, task, workerTimeout, 'text', feedback, signal),
+  }));
+}
+
+type Option = { label: string; node: NodeInfo; id: number } | Member;
+
+async function scan(visual: boolean): Promise<Option[]> {
+  console.error('\nAtlas · scanning the LAN and local CLIs…');
+  const [nodes, providers] = await Promise.all([discover(), Promise.allSettled([probe('codex'), probe('claude')])]);
+  const choices: Option[] = [];
+  for (const node of nodes) {
+    for (let id = 0; id < node.slots; id++) {
+      choices.push({ label: `codex@${node.ip} #${id + 1}`, node, id });
+    }
+  }
+  if (providers[0].status === 'rejected') throw new Error('Atlas requires a local Codex CLI.');
+  choices.push(...localTeam('codex'));
+  if (providers[1].status === 'fulfilled') choices.push(...localTeam('claude'));
+  if (!nodes.length) console.error('No LAN nodes found.');
+  if (!visual) choices.forEach((choice, i) => console.error(`  ${i + 1}. ${choice.label}`));
+  return choices;
+}
+
+function report(error: unknown) {
+  console.error(clean(error instanceof Error ? error.message : 'Assignment failed.'));
+}
+
+async function interactive(visual: boolean) {
+  const terminal = visual ? undefined : createInterface({ input: process.stdin, output: out, historySize: 0 });
+  const connections = new Map<string, Awaited<ReturnType<typeof pair>>>();
+  terminal?.on('SIGINT', () => terminal.close());
+  try {
+    let choices = await scan(visual);
+    const team: Member[] = [];
+    while (!team.length) {
+      let ids: number[];
+      if (!terminal) {
+        const picked = await selectTeam(choices.map(c => c.label));
+        if (picked === 'exit') return;
+        if (picked === 'scan') { choices = await scan(visual); continue; }
+        ids = picked;
+      } else {
+        const input = (await terminal.question('Slots (e.g. 1,2) · /scan · /exit > ')).trim();
+        if (input === '/exit') return;
+        if (input === '/scan') { choices = await scan(visual); continue; }
+        try { ids = selection(input, choices.length); } catch (error) { report(error); continue; }
+      }
+      for (const index of ids) {
+        const choice = choices[index];
+        if ('execute' in choice) { team.push(choice); continue; }
+        const { ip, slots } = choice.node;
+        let connection = connections.get(ip);
+        if (!connection) {
+          const code = await takeSession(ip) ?? (terminal
+            ? (await terminal.question(`Key shown on ${ip} > `)).trim()
+            : await pairingPrompt(ip));
+          if (!code) return;
+          connection = await pair(ip, code, slots);
+          connections.set(ip, connection);
+        }
+        team.push({ label: choice.label, execute: connection.worker(choice.id),
+          connected: connection.connected, live: connection.live, canCancel: connection.canCancel });
+      }
+    }
+    if (!terminal) return await chat(team, (prompt, _, signal) => agent('codex', prompt, undefined, signal));
+    const summary = 'Team · ' + team.map(m => m.label).join(', ');
+    console.error(summary + '\n/team · /paste · /reset · /exit');
+    let history = '';
+    while (true) {
+      const question = await readPrompt(terminal, process.stdin, out);
+      if (!question) continue;
+      if (question === '/exit') break;
+      if (question === '/team') { console.error(summary); continue; }
+      if (question === '/reset') { history = ''; console.error('Context cleared.'); continue; }
+      try {
+        const answer = await ask(question, team, history);
+        history = (history + '\n' + JSON.stringify({ question, answer })).slice(-8000);
+      } catch (error) { report(error); }
+    }
+  } finally {
+    terminal?.close();
+    for (const connection of connections.values()) connection.close();
+  }
+}
+
+try {
+  if (extra !== undefined) throw new Error('Usage: npm start -- "goal" [codex,claude,codex@lab]');
+  if (goal === undefined || goal === '--plain') {
+    await interactive(!goal && !!process.stdin.isTTY && !!out.isTTY && process.env.TERM !== 'dumb');
+  } else await ask(goal, localTeam(spec, host));
+} catch (error) {
+  report(error);
+  process.exitCode = 1;
+}

@@ -1,0 +1,10 @@
+node_modules/
+.pairing/
+.backup-*/
+.codex-cli/
+.env
+.env.*
+*.pem
+*.key
+*.log
+.DS_Store

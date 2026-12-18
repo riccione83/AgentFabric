@@ -1,0 +1,143 @@
+# AgentFabric
+
+**Coordinate Codex and Claude from one terminal, locally or across a private LAN.**
+
+Give Atlas a goal, choose up to four worker slots, and watch the assignments run in parallel. Atlas uses your local Codex CLI to plan the work, compare the replies, and write one answer in the language of your request.
+
+[Quick start](#quick-start) · [Controls](#terminal-controls) · [Windows workers](#windows-workers) · [Code review](#assisted-code-changes) · [Development](#development)
+
+> **Experimental.** Designed for trusted machines on a private network. Each CLI uses its own credentials and may send prompts or source code to its provider. Keep worker ports off the public internet.
+
+## Quick start
+
+Use Node.js 22.21+ or 24, npm, and an authenticated Codex CLI on the controller. For a mixed team, install and sign in to a Claude CLI that supports `--safe-mode`. Basic chat has no npm runtime dependencies.
+
+From the project root in an interactive terminal, run
+
+```sh
+npm start
+```
+
+1. Wait for discovery to finish. Local slots work even when no LAN nodes appear.
+2. Use **↑ / ↓** and **Space** to select Codex first and Claude second. Press **Enter**.
+3. Give the two workers distinct assignments.
+
+```text
+Use both slots in parallel. Ask Apollo to propose three ways to show a stalled
+worker in a terminal. Ask Hermes to list three reasons a healthy worker
+might look stalled. Compare their findings and recommend one design.
+```
+
+Press **F3** to read assignments and individual replies while Atlas works. The chat shows elapsed time and completed assignments. A LAN heartbeat indicates that the worker is responsive. It cannot measure model progress.
+
+## How a turn works
+
+```mermaid
+flowchart LR
+    U[Terminal] --> A[Atlas · local Codex]
+    A --> P{Assign tasks}
+    P --> C[Local Codex]
+    P --> H[Local Claude]
+    P --> W[LAN Codex slots]
+    C --> S[Atlas · synthesis]
+    H --> S
+    W --> S
+    S --> R[Final answer]
+```
+
+In chat, Atlas can use a subset of the selected slots. In a single run, Atlas assigns one task to every requested slot. Multiple slots can use the same provider. A successful turn with *N* assignments makes *N + 2* model calls, including planning and synthesis.
+
+Each provider call has a five-minute deadline. SSH and LAN requests allow another 30 seconds. If a worker fails, Atlas waits for the others and reports errors by name. It skips synthesis and does not retry automatically.
+
+## Terminal controls
+
+The full-screen interface needs at least 48 columns and 15 rows. On macOS, hold **Fn** if the keyboard uses media controls by default.
+
+| Context | Key or command | Action |
+| --- | --- | --- |
+| Team picker | ↑ / ↓ · Space · Enter | Navigate, toggle slots and confirm in selection order |
+| Team picker | A · F4 or R | Toggle all when at most four slots are listed, or rescan |
+| Chat | F1 or `/help` | Show shortcuts |
+| Chat | F2 or `/team` | List selected workers |
+| Chat | F3 or Tab | Toggle assignments and replies |
+| Active turn | F5, Esc, Ctrl+C or `/stop` | Cancel the entire turn and keep the team |
+| Chat | ↑ / ↓ · Page Up / Down · End | Scroll or jump to the latest message |
+| Input | Ctrl+U · `/paste` | Clear the draft or begin multiline input. Finish with `/end` on its own line |
+| Chat | `/reset` | Clear messages, context and any pending edit |
+| Idle | F10 or `/exit` | End the session |
+
+F5 preserves the draft. Older LAN workers may continue after cancellation. Stopping a request cannot reverse provider charges. The terminal keeps up to 100 messages and passes the last 8,000 characters of turn history to Atlas. AgentFabric keeps chat history in memory. Provider retention policies apply separately.
+
+## Windows workers
+
+1. Copy the project to a trusted Windows PC with Node.js and authenticated Codex.
+2. Open `Start-Windows.cmd`. Choose **N** for an existing CLI or **Y** to install Codex 0.178.0 under `.codex-cli/`. The launcher prefers that private installation when present, tests Codex with one request, then offers four slots.
+3. Leave the window open. On the controller, press **F4** in the picker and select the remote slots.
+4. Verify the worker IP and enter the session key displayed on the PC. Keep the key private.
+
+To skip the test request, use `npm run worker`. On a machine with multiple network interfaces, use `npm run worker -- 4 <private-ipv4>` with the actual interface address. Restart the worker for a new session.
+
+| Connection | Transport | Purpose |
+| --- | --- | --- |
+| Discovery | UDP multicast, `239.255.74.82:7481` | Advertise available slots on the LAN |
+| Session | TCP `7482`, TLS 1.2 with DHE-PSK | Pair with a fresh shared key, exchange tasks, receive status and request cancellation |
+
+Discovery replies are unauthenticated. Each worker node accepts one controller session and disconnects after 30 minutes of inactivity. Current workers send a heartbeat every three seconds during a task. The UI warns after ten seconds of silence.
+
+## Assisted code changes
+
+Install development dependencies with `npm ci`. In full-screen chat, select local Codex first and local Claude second. Try a small change before a larger feature.
+
+```text
+/improve tui.ts Add a short F1 help hint to the empty chat screen. Preserve the 48 × 15 layout.
+```
+
+| Stage | What happens |
+| --- | --- |
+| Author | The first local agent receives the selected source file, your goal and up to 4,000 characters of the latest Atlas answer. Use `/reset` first to omit that answer. |
+| Check | AgentFabric validates up to eight unambiguous, non-overlapping replacements in one allowed TypeScript file. It type-checks a temporary copy without running generated tests or scripts. |
+| Review | A second local agent, when selected, reviews the resulting source and diff. A rejection blocks the proposal. |
+| Decide | Inspect `/diff`. Use `/discard` or enter `/apply <code>` with the confirmation code shown for that proposal. |
+| Verify | AgentFabric checks for changed sources and backs up the original in `.backup-*/`. Review the saved change, run tests and restart to load it. |
+
+LAN and SSH workers do not participate in this flow. Local CLIs may transmit the source to their providers. Share only code you are authorized to disclose. Model review and type checking can miss defects.
+
+## Other ways to run
+
+**Plain chat** uses numbered selection. Pairing input in this mode is visible.
+
+```sh
+npm start -- --plain
+```
+
+**Single run** writes the final answer to stdout and status to stderr. Use a comma-separated list without spaces. Omitting the list selects one local Codex worker.
+
+```sh
+npm start -- "Plan a release. Cover testing, rollout, documentation and rollback." codex,claude,codex,claude
+```
+
+**SSH** requires an existing host alias, a verified host key, non-interactive login and a project copy at `~/agentfabric` on the remote host. Node and the provider CLI must be available in the remote shell. Windows SSH execution remains unverified.
+
+```sh
+npm start -- "Identify two failure modes and suggest tests." codex,claude@lab
+```
+
+## Privacy and troubleshooting
+
+- **No LAN nodes** — Check local network permission for the terminal, the selected IPv4 interface, multicast support and firewall rules. Rescan from the picker.
+- **CLI detected but requests fail** — Verify authentication in the same terminal. Discovery checks CLI availability only. On macOS, AgentFabric also looks for the Codex binary bundled with ChatGPT.app.
+- **Sensitive inputs** — A delegated task may include the full objective. Single-run prompts can appear in process listings. Codex uses a read-only sandbox that still permits reads. Windows CLI settings may enable additional tools. Claude runs with built-in tools disabled.
+- **Optional support tools** — `Diagnose.cmd` and `Update.cmd` require a separately managed HTTPS support service, a trusted `support.pem` and an explicit `AGENTFABRIC_SUPPORT_IP`. Normal startup uses manual pairing. The support server and certificate are excluded from this distribution.
+
+## Development
+
+The project runs TypeScript directly through Node.js. There is no build step. The automated suites use local fixtures and require no AI credentials.
+
+| Command | Purpose |
+| --- | --- |
+| `npm ci` | Install pinned development dependencies |
+| `npm run check` | Run strict TypeScript checks |
+| `npm test` | Exercise orchestration, terminal helpers, cancellation and assisted edits |
+| `node --test lan.test.ts` | Exercise UDP discovery, TLS pairing, feedback and cancellation on loopback |
+
+Start with [master.ts](master.ts) for session setup, [fabric.ts](fabric.ts) for orchestration, [tui.ts](tui.ts) for terminal rendering and [improve.ts](improve.ts) for reviewed changes. The worker entry point is [worker.ts](worker.ts). [discovery.ts](discovery.ts) and [lan.ts](lan.ts) handle network communication.

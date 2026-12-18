@@ -1,0 +1,318 @@
+import { basename } from 'node:path';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { diagnosis, isolatedArgs, run } from './agent.ts';
+import { delegation, orchestrate, selection, targets, workerCommand } from './fabric.ts';
+
+test('validate assignments without accepting model-supplied commands', () => {
+  const plan = { name: 'Apollo', task: 'Write a motto' };
+  assert.deepEqual(delegation({ ...plan, host: 'extra' }), plan);
+  for (const raw of ['null', '{}', 'oops', '{"name":"-bad","task":"x"}',
+    '{"name":"A","task":null}', '{"name":"A","task":" "}', JSON.stringify({ ...plan, task: 'x'.repeat(5001) })]) {
+    assert.throws(() => delegation(JSON.parse(raw)));
+  }
+});
+
+test('only the operator chooses providers and hosts', () => {
+  for (const host of ['', '-V', 'a b', 'x;id', 'x\n']) assert.throws(() => workerCommand('codex', host));
+  assert.throws(() => workerCommand('claude;id', 'lab'));
+  const [cmd, args] = workerCommand('claude', 'lab');
+  assert.equal(cmd, 'ssh');
+  assert.ok(args.includes('-oStrictHostKeyChecking=yes'));
+  assert.deepEqual(args.slice(-4), ['lab', 'node', 'agentfabric/worker.ts', 'claude']);
+  assert.equal(workerCommand('codex')[0], process.execPath);
+});
+
+test('pass the assignment through stdin and synthesize the answer', async () => {
+  const logs: string[] = [];
+  let calls = 0;
+  const result = await orchestrate('motto', async prompt => {
+    assert.match(prompt, /motto/);
+    if (++calls === 1) return '[{"name":"Ada","task":"test $(echo hello)"}]';
+    assert.ok(prompt.includes('Your name is Ada.'));
+    assert.ok(prompt.includes('$(echo hello)'));
+    return 'finished';
+  }, [task => run(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], task)],
+  (_index, phase) => logs.push(phase));
+  assert.equal(result, 'finished');
+  assert.equal(calls, 2);
+  assert.equal(logs.length, 5);
+});
+
+test('skip invalid plans and skip synthesis after a worker failure', async () => {
+  await assert.rejects(orchestrate('x', async () => 'null', [async () => assert.fail()], () => {}), /assignment/);
+  let calls = 0;
+  await assert.rejects(orchestrate('x', async () => {
+    calls++;
+    return '[{"name":"A","task":"test"}]';
+  }, [async () => { throw new Error('offline'); }], () => {}), /offline/);
+  assert.equal(calls, 1);
+});
+
+test('keep provider stderr private', async () => {
+  await assert.rejects(run(process.execPath, ['-e', 'console.error("PRIVATE"); process.exit(1)'], 'x'),
+    error => error instanceof Error && !error.message.includes('PRIVATE'));
+});
+
+test('distinguish missing executables, failed commands and empty replies', async () => {
+  await assert.rejects(run('/missing/agentfabric-cli', [], 'x'), /agentfabric-cli not found/);
+  await assert.rejects(run(process.execPath, ['-e', 'process.exit(7)'], 'x'), /exit 7/);
+  await assert.rejects(run(process.execPath, ['-e', 'console.log("")'], 'x'), /Empty/);
+});
+
+test('skip workers if the coordinator cannot start', async () => {
+  await assert.rejects(orchestrate('test', prompt => run('/missing/agentfabric-cli', [], prompt),
+    [async () => assert.fail()], () => {}), /not found/);
+});
+
+test('support mixed SSH teams and enforce the four-worker limit', () => {
+  const team = targets('codex,claude,codex@win,claude');
+  assert.equal(team[2].command[0], 'ssh');
+  assert.deepEqual(team[2].command, targets('codex', 'win')[0].command);
+  for (const spec of ['codex@-x', 'codex,', 'codex@win@lab', 'codex,'.repeat(4) + 'codex']) {
+    assert.throws(() => targets(spec));
+  }
+});
+
+test('start four workers concurrently and preserve assignment order', async () => {
+  const plans = ['Ada', 'Bob', 'Cleo', 'Dan'].map(name => ({ name, task: 'x' }));
+  const pending: Array<(answer: string) => void> = [];
+  const phases: string[] = [];
+  let calls = 0;
+  const result = orchestrate('x', async prompt => {
+    if (++calls === 1) return JSON.stringify(plans);
+    assert.match(prompt, /answer0.*answer1.*answer2.*answer3/);
+    return 'ok';
+  }, plans.map(() => () => new Promise<string>(resolve => pending.push(resolve))),
+  (i, phase) => phases.push(i + phase));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(pending.length, 4);
+  assert.equal(calls, 1);
+  pending.reverse().forEach((resolve, i) => resolve('answer' + (3 - i)));
+  assert.equal(await result, 'ok');
+  assert.deepEqual(phases.slice(-2), ['0synthesis', '0completed']);
+});
+
+test('reject incomplete plans and duplicate names before execution', async () => {
+  const worker = async () => assert.fail();
+  for (const names of [['A'], ['A', 'a'], ['Atlas', 'B']]) {
+    await assert.rejects(orchestrate('x', async () => JSON.stringify(names.map(name => ({ name, task: 'x' }))),
+      [worker, worker], () => {}), /assignment|Duplicate/);
+  }
+});
+
+test('wait for remaining workers after a failure', async () => {
+  const events: string[] = [];
+  let calls = 0;
+  await assert.rejects(orchestrate('x', async () => {
+    calls++;
+    return '[{"name":"A","task":"x"},{"name":"B","task":"y"}]';
+  }, [
+    async () => { throw new Error('offline'); },
+    async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      return 'ok';
+    },
+  ], (index, phase) => events.push(index + phase)), /offline/);
+  assert.deepEqual(events.slice(-2), ['1error', '2completed']);
+  assert.equal(calls, 1);
+});
+
+test('preserve selection order and reject invalid or repeated slots', () => {
+  assert.deepEqual(selection('3, 1', 5), [2, 0]);
+  for (const input of ['', '1,1', '0', '6', '1,2,3,4,5', '-1']) assert.throws(() => selection(input, 5));
+});
+
+test('chat uses the assigned slot and passes context', async () => {
+  const chat = { labels: ['one', 'two'], history: 'Rome' };
+  let calls = 0;
+  const answer = await orchestrate('When?', async prompt => {
+    assert.match(prompt, /Rome/);
+    return ++calls === 1 ? '[{"slot":2,"name":"Ada","task":"data"}]' : 'tomorrow';
+  }, [async () => assert.fail(), async () => 'tomorrow'], () => {}, chat);
+  assert.equal(answer, 'tomorrow');
+  for (const slots of [[3], [1,1]]) {
+    await assert.rejects(orchestrate('x', async () => JSON.stringify(slots.map((slot,i) =>
+      ({ slot, name: 'Ada' + i, task: 'x' }))), [async () => assert.fail(), async () => assert.fail()],
+    () => {}, chat), /Slot/);
+  }
+});
+
+test('classify provider failures without exposing stderr', async () => {
+  await assert.rejects(run(process.execPath, ['-e', 'console.error("401 Unauthorized PRIVATE"); process.exit(1)'], 'x'),
+    error => error instanceof Error && error.message.includes('Authentication') && !error.message.includes('PRIVATE'));
+});
+
+test('keep multiline paste separate from the next turn', async () => {
+  const { PassThrough } = await import('node:stream');
+  const { createInterface } = await import('node:readline/promises');
+  const { readPrompt } = await import('./prompt.ts');
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const terminal = createInterface({ input, output, terminal: true });
+  try {
+    const question = readPrompt(terminal, input, output);
+    input.write('\x1b[200~Use all slots\n\nSlot 1: budget\n');
+    input.write('Slot 4: network\x1b[201~\r');
+    assert.equal(await question, 'Use all slots\n\nSlot 1: budget\nSlot 4: network');
+    const next = readPrompt(terminal, input, output);
+    input.write('Second turn\r');
+    assert.equal(await next, 'Second turn');
+    const manual = readPrompt(terminal, input, output);
+    input.write('/paste\rone\rtwo\r/end\r');
+    assert.equal(await manual, 'one\ntwo');
+  } finally { terminal.close(); }
+});
+
+test('distinguish model refresh warnings from authentication failures', () => {
+  const warning = 'failed to refresh available models';
+  assert.match(diagnosis(warning), /^M02/);
+  assert.match(diagnosis('failed to refresh access token'), /^A04/);
+  const failed = JSON.stringify({ type: 'turn.failed', error: { message: '429 Too Many Requests PRIVATE' } });
+  const result = diagnosis('401 Unauthorized', 'invalid\n' + failed);
+  assert.match(result, /^Q01/);
+  assert.ok(!result.includes('PRIVATE'));
+});
+
+test('parse login status and JSON results without exposing private data', async () => {
+  const fake = (script: string, mode: 'check' | 'login') => run(process.execPath, ['-e', script], '', 5000, mode);
+  assert.equal(await fake('console.error("Logged in using an API key - PRIVATE")', 'login'), 'API');
+  assert.equal(await fake('console.log(JSON.stringify({type:"turn.completed"}))', 'check'), 'OK');
+  await assert.rejects(fake('console.log(JSON.stringify({type:"turn.failed",error:{message:"model_not_found"}}));process.exitCode=1', 'check'), /M01/);
+  await assert.rejects(fake('console.log("PRIVATE")', 'check'), /X00/);
+});
+
+test('reject invalid signatures and unexpected update files', async () => {
+  const { generateKeyPairSync, sign } = await import('node:crypto');
+  const { verifiedFiles } = await import('./support.ts');
+  const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const publicPem = publicKey.export({ format: 'pem', type: 'spki' }).toString();
+  const payload = JSON.stringify({ '../test': 'x' });
+  const signature = sign('sha256', Buffer.from(payload), privateKey).toString('base64');
+  assert.throws(() => verifiedFiles(payload + ' ', signature, publicPem), /Signature/);
+  assert.throws(() => verifiedFiles(payload, signature, publicPem), /Package/);
+});
+
+test('Windows CLI uses consistent execution flags and preserves login', () => {
+  for (const tail of [['-'], ['--json', '-']]) {
+    const args = ['exec', '--ephemeral', '--sandbox', 'read-only', ...tail];
+    assert.deepEqual(isolatedArgs(args), ['exec', '--ignore-user-config', ...args.slice(1)]);
+  }
+  for (const args of [['--version'], ['login','status'], ['exec','--help']]) {
+    assert.deepEqual(isolatedArgs(args), args);
+  }
+});
+
+test('picker supports ordering, removal, capacity and select all', async () => {
+  const { toggle, selectAll } = await import('./tui.ts');
+  assert.deepEqual(toggle([2, 0], 1), [2, 0, 1]);
+  assert.deepEqual(toggle([2, 0], 2), [0]);
+  assert.deepEqual(toggle([2, 0, 1, 3], 4), [2, 0, 1, 3]);
+  assert.deepEqual(selectAll([], 2), [0, 1]);
+  assert.deepEqual(selectAll([0, 1], 2), []);
+  assert.deepEqual(selectAll([2], 5), [2]);
+});
+
+test('wrap long words, preserve lines and strip terminal controls', async () => {
+  const { wrap, activity } = await import('./tui.ts');
+  assert.deepEqual(wrap('chat\n\x1b[2J123456', 4), ['chat', '1234', '56']);
+  const row = { name: 'Ada', phase: 'started', task: 'x', started: 0, pulse: 4000 };
+  assert.doesNotMatch(activity(row, 13000), /silent/);
+  assert.match(activity(row, 14000), /silent 10s/);
+  assert.doesNotMatch(activity({ ...row, ended: 5000 }, 20000), /silent/);
+});
+
+test('report process start and first output without sharing content', async () => {
+  const events: string[] = [];
+  const answer = await run(process.execPath, ['-e', 'console.log("text")'], 'x', 5000, 'text', event => events.push(event));
+  assert.equal(answer, 'text');
+  assert.deepEqual(events, ['started', 'output']);
+});
+
+test('deliver slot events and contributions before synthesis', async () => {
+  const events: string[] = [];
+  let calls = 0;
+  await orchestrate('test', async () => ++calls === 1 ? '[{"slot":2,"name":"Ada","task":"x"}]' : 'done',
+    [async () => assert.fail(), async (_, feedback) => {
+      feedback?.('received');
+      feedback?.('heartbeat');
+      return 'contribution';
+    }], (i, event, _name, _task, answer) => events.push(i + event + (answer ?? '')),
+    { labels: ['A','B'], history: '' });
+  assert.deepEqual(events, ['0planning','2working','2received','2heartbeat','2completedcontribution','0synthesis','0completed']);
+});
+
+test('cancel a local process and skip synthesis', async () => {
+  const control = new AbortController();
+  let calls = 0;
+  const events: string[] = [];
+  await assert.rejects(orchestrate('x', async () => {
+    calls++;
+    return '[{"name":"Ada","slot":1,"task":"test"}]';
+  }, [(_, feedback, signal) => run(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], '',
+    10000, 'text', feedback, signal)], (_, phase) => {
+    events.push(phase);
+    if (phase === 'started') control.abort();
+  }, { history: '', labels: ['mock'], signal: control.signal }), { name: 'AbortError' });
+  assert.equal(calls, 1);
+  assert.equal(events.at(-1), 'stopped');
+});
+
+test('stop during planning prevents delegation', async () => {
+  const control = new AbortController();
+  await assert.rejects(orchestrate('x', async () => {
+    control.abort();
+    return '[]';
+  }, [async () => assert.fail()], () => {}, { history: '', labels: ['mock'], signal: control.signal }),
+  { name: 'AbortError' });
+});
+
+test('reject traversal, ambiguous edits, overlaps and invisible controls', async () => {
+  const { parseRequest, editSource } = await import('./improve.ts');
+  for (const path of ['../tui.ts', '/tmp/test.ts', '.env', 'package.json', 'node_modules/x.ts']) {
+    assert.throws(() => parseRequest(path + ' change'));
+  }
+  assert.throws(() => editSource('a a', '[{"before":"a","after":"b"}]'), /ambiguous/);
+  assert.throws(() => editSource('abc', '[{"before":"ab","after":"A"},{"before":"bc","after":"C"}]'), /Overlapping/);
+  assert.throws(() => editSource('x', JSON.stringify([{ before: 'x', after: '\x1b[2J' }])));
+  assert.equal(editSource('a b', '[{"before":"b","after":"B"},{"before":"a","after":"A"}]').result, 'A B');
+});
+
+test('review, preview, confirm and back up an edit', async () => {
+  const { improve } = await import('./improve.ts');
+  const { mkdtemp, readFile, writeFile, copyFile, rm, readdir } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'af-review-'));
+  try {
+    for (const file of (await readdir('.')).filter(name => name.endsWith('.ts'))) {
+      await copyFile(file, join(dir, file));
+    }
+    const path = join(dir, 'prompt.ts');
+    const before = await readFile(path, 'utf8');
+    const patch = async () => JSON.stringify([{ before: 'export function readPrompt', after: '// Example\nexport function readPrompt' }]);
+    const review = async () => '{"approved":true,"reason":"ok"}';
+    const ask = (author = patch, reviewer = review) =>
+      improve('prompt.ts example', '', [author, reviewer], () => {}, dir);
+    await assert.rejects(ask(patch, async () => '{"approved":false,"reason":"no"}'), /Review/);
+    await assert.rejects(ask(async () => '[{"before":"export function readPrompt","after":"???"}]'), /TypeScript/);
+    const proposal = await ask();
+    assert.equal(await readFile(path, 'utf8'), before);
+    await assert.rejects(proposal.apply('wrong'), /confirmation/);
+    await writeFile(path, before + '// independent');
+    await assert.rejects(proposal.apply(proposal.id), /changed/);
+    await writeFile(path, before);
+    const backup = await proposal.apply(proposal.id);
+    assert.equal(await readFile(backup, 'utf8'), before);
+    assert.match(await readFile(path, 'utf8'), /\/\/ Example/);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('report both local timeouts without exposing stderr', async () => {
+  const slow = () => run(process.execPath, ['-e', 'console.error("PRIVATE"); setTimeout(()=>{},30000)'], '', 250);
+  const plan = '[{"slot":2,"name":"Hermes","task":"x"},{"slot":1,"name":"Apollo","task":"y"}]';
+  await assert.rejects(orchestrate('test', async () => plan, [slow, slow], () => {},
+    { labels: ['codex', 'claude'], history: '' }), {
+    message: ['Hermes', 'Apollo'].map(name => name + ' · ' + basename(process.execPath) + ' · timeout after 0.25 s.').join('\n'),
+  });
+});
