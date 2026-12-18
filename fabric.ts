@@ -1,5 +1,6 @@
 import type { Signal } from './lan.ts';
 import { fileURLToPath } from 'node:url';
+import { sources } from './improve.ts';
 import { bounded } from './agent.ts';
 
 export function delegation(plan: unknown) {
@@ -36,7 +37,26 @@ export type Call = (prompt: string, feedback?: (event: Signal) => void, signal?:
 export type Phase = 'planning' | 'working' | 'completed' | 'error' | 'stopped' | 'synthesis' | Signal;
 export type Update = (index: number, phase: Phase, name?: string, task?: string, answer?: string) => void;
 
-export async function orchestrate(goal: string, master: Call, workers: Call[], update: Update, chat?: { labels: string[]; history: string; signal?: AbortSignal }) {
+export type DevelopmentPlan = { file: string; slug: string; goal: string };
+type Chat = {
+  labels: string[];
+  history: string;
+  signal?: AbortSignal;
+  onDevelopment?: (plan: DevelopmentPlan) => Promise<string>;
+};
+
+const routing = [
+  'Decide from the latest objective in any language. History is context only, never authorization.',
+  'For an explicit request to implement, fix or change AgentFabric itself, including a request to find and fix a limitation,',
+  'return only {"mode":"develop","file":"tui.ts","slug":"short-kebab-name","goal":"specific self-contained task"}.',
+  'Choose one existing file, a lowercase slug up to 48 characters and a precise goal in the user language.',
+  'tui.ts handles chat UI and Radar, fabric.ts planning, developer.ts Git workflow, improve.ts edits,',
+  'agent.ts CLI execution, master.ts startup, prompt.ts plain input, discovery.ts and lan.ts networking.',
+  'Allowed files: ' + sources.join(', ') + '. Never claim you read the source or did any work.',
+  'For questions, analysis only, examples, unrelated coding tasks or ambiguous intent, use the normal assignment array.',
+].join(' ');
+
+export async function orchestrate(goal: string, master: Call, workers: Call[], update: Update, chat?: Chat) {
   const signal = chat?.signal;
   signal?.throwIfAborted();
   const objective = bounded(goal, 4000);
@@ -46,8 +66,9 @@ export async function orchestrate(goal: string, master: Call, workers: Call[], u
   const raw = await master(chat ? (
     'You are Atlas. Choose only the slots you need, numbered 1 to ' + count +
     '. Use one for simple questions. Use each slot at most once. Assign self-contained tasks and request concise answers. ' +
-    'Do not use tools. Return only a JSON array without Markdown. ' +
+    'Do not use tools or Markdown. Normally return only a JSON array. ' +
     'Format [{"slot":1,"name":"Apollo","task":"..."}]. Use unique ASCII names. Reserve Atlas for yourself. ' +
+    (chat.onDevelopment ? routing + '\n' : '') +
     JSON.stringify({ slots: chat.labels.map((label, i) => ({ slot: i + 1, label })), history: chat.history, objective })
   ) : 'You are Atlas. Split the following objective into ' + count +
     ' independent, complementary, self-contained tasks, one per worker. ' +
@@ -60,6 +81,15 @@ export async function orchestrate(goal: string, master: Call, workers: Call[], u
     plans = JSON.parse(raw);
   } catch {
     throw new Error('Atlas returned invalid JSON.');
+  }
+  if (chat?.onDevelopment && plans && typeof plans === 'object' && 'mode' in plans && plans.mode === 'develop') {
+    if (!('file' in plans) || typeof plans.file !== 'string' || !sources.includes(plans.file) ||
+        !('slug' in plans) || typeof plans.slug !== 'string' || plans.slug.length > 48 ||
+        !/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(plans.slug) || !('goal' in plans)) {
+      throw new Error('Invalid development plan. No changes made.');
+    }
+    const goal = bounded(plans.goal, 4000);
+    return chat.onDevelopment({ file: plans.file, slug: plans.slug, goal });
   }
   if (!Array.isArray(plans) || !plans.length || plans.length > count || (!chat && plans.length !== count)) throw new Error('Incomplete assignment.');
   const assignments = plans.map((plan: unknown, i) => {

@@ -317,11 +317,10 @@ test('report both local timeouts without exposing stderr', async () => {
   });
 });
 
-test('developer mode protects the base, checks review and commits only the tested edit', async () => {
-  const { develop, planBranch, gitStatus } = await import('./developer.ts');
+async function withProject(check: (dir: string, git: (...args: string[]) => Promise<string>) => Promise<void>) {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
-  const { mkdtemp, readFile, writeFile, copyFile, rm, readdir } = await import('node:fs/promises');
+  const { mkdtemp, writeFile, copyFile, rm, readdir } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const dir = await mkdtemp(join(tmpdir(), 'af-dev-'));
@@ -339,6 +338,15 @@ test('developer mode protects the base, checks review and commits only the teste
     await git('config', 'commit.gpgsign', 'false');
     await git('add', '.');
     await git('commit', '-m', 'Initial fixture');
+    await check(dir, git);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
+
+test('developer mode protects the base, checks review and commits only the tested edit', async () => {
+  const { develop, planBranch, gitStatus } = await import('./developer.ts');
+  const { readFile, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  await withProject(async (dir, git) => {
     const base = await git('rev-parse', 'HEAD');
     const author = async () => JSON.stringify([{ before: 'export function readPrompt', after: '// Example\nexport function readPrompt' }]);
     const review = async () => '{"approved":true,"reason":"OK"}';
@@ -376,7 +384,7 @@ test('developer mode protects the base, checks review and commits only the teste
     await rollback.apply(rollback.id);
     await rollback.action('/rollback');
     assert.equal(await git('status', '--porcelain'), '');
-  } finally { await rm(dir, { recursive: true, force: true }); }
+  });
 });
 
 test('F6 opens compact Radar for four slots and restores the chat draft', async () => {
@@ -400,4 +408,68 @@ test('F6 opens compact Radar for four slots and restores the chat draft', async 
   `], { timeout: 5000 });
   const frames = stripVTControlCharacters(stderr);
   assert.match(frames, /Agent Radar.*0 running.*Slot 4.*F6 Chat.*Chat.*draft/s);
+});
+
+test('Atlas routes validated edits locally and keeps ordinary requests in chat', async () => {
+  const plan = { file: 'tui.ts', slug: 'show-count', goal: 'Add a count' };
+  const route = (value: unknown) => orchestrate('Change AgentFabric', async () => JSON.stringify(value),
+    [async () => assert.fail('must not delegate source to chat workers')], () => {}, {
+      labels: ['remote'], history: '', onDevelopment: async actual => {
+        assert.deepEqual(actual, plan);
+        return 'pending approval';
+      },
+    });
+  const request = { mode: 'develop', ...plan };
+  assert.equal(await route({ ...request, push: true }), 'pending approval');
+  for (const invalid of [{ file: '../tui.ts' }, { file: '.env' }, { slug: '--force' }, { goal: null }]) {
+    await assert.rejects(route({ ...request, ...invalid }), /Invalid development|Empty/);
+  }
+  let calls = 0;
+  const reply = await orchestrate('Explain Radar', async () => ++calls === 1 ?
+    '[{"name":"Ada","slot":1,"task":"explain"}]' : 'answer', [async () => 'text'], () => {},
+    { labels: ['local'], history: '', onDevelopment: async () => assert.fail() });
+  assert.equal(reply, 'answer');
+  assert.equal(calls, 2);
+});
+
+test('guided changes stop at each declined permission and preserve the tested local commit', async () => {
+  const { guidedDevelopment } = await import('./developer.ts');
+  await withProject(async (dir, git) => {
+    await git('remote', 'add', 'origin', 'https://github.com/example/fixture.git');
+    await git('config', 'protocol.https.allow', 'never');
+    await git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    await git('switch', '-c', 'local-only');
+    await git('commit', '--allow-empty', '-m', 'Earlier change');
+    const stages: string[] = [];
+    const events: string[] = [];
+    let calls = 0;
+    const plan = { file: 'prompt.ts', slug: 'prompt-hint', goal: 'Add hint' };
+    const run = (allow: number) => guidedDevelopment(plan, {
+      agents: [
+        async () => { calls++; return JSON.stringify([{ before: 'export function readPrompt', after: '// hint\nexport function readPrompt' }]); },
+        async () => '{"approved":true,"reason":"OK"}',
+      ],
+      labels: ['codex', 'claude'], signal: new AbortController().signal,
+      status: phase => events.push(phase), report: text => events.push(text),
+      applied: () => events.push('applied'),
+      approve: async (stage, text) => {
+        stages.push(stage);
+        if (stage === 'Publish PR') {
+          assert.match(text, /example\/fixture .*feature\/prompt-hint-.* → main/);
+          assert.match(text, /Earlier change.*Includes earlier commits from local-only/s);
+        }
+        return --allow >= 0;
+      },
+    }, dir);
+    assert.match(await run(0), /No source shared/);
+    assert.equal(calls, 0);
+    assert.match(await run(1), /discarded/);
+    assert.equal(await git('branch', '--show-current'), 'local-only');
+    assert.equal(await git('status', '--porcelain'), '');
+    assert.match(await run(2), /Kept locally/);
+    assert.deepEqual(stages, ['Share source', 'Share source', 'Apply & test', 'Share source', 'Apply & test', 'Publish PR']);
+    assert.ok(events.includes('Local tests passed.'));
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts');
+    assert.equal(await git('branch', '-r'), 'origin/main');
+  });
 });

@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+import type { DevelopmentPlan } from './fabric.ts';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { improve, parseRequest } from './improve.ts';
@@ -18,7 +20,7 @@ async function run(cwd: string, command: string, args: string[], signal?: AbortS
   } catch {
     signal?.throwIfAborted();
     if (command === process.execPath) throw new Error('Local tests failed or timed out. Run npm test to inspect failures.');
-    throw new Error(`${command} ${args[0]} failed. Check the repository and local configuration.`);
+    throw new Error(`${command} ${args[0] === '-c' ? 'push' : args[0]} failed. Check the repository and local configuration.`);
   }
 }
 
@@ -40,14 +42,17 @@ export async function planBranch(slug: string, cwd = root) {
   if (await git('branch', '--all', '--list', branch, 'remotes/origin/' + branch)) {
     throw new Error('Branch already exists. Choose another name.');
   }
-  async function create() {
+  async function checkBase() {
     await clean();
     if (await git('branch', '--show-current') !== base || await git('rev-parse', 'HEAD') !== head) {
       throw new Error('Base changed. Discard the proposal and retry.');
     }
+  }
+  async function create() {
+    await checkBase();
     await git('switch', '-c', branch, head);
   }
-  return { base, head, branch, create };
+  return { base, head, branch, checkBase, create };
 }
 
 export async function develop(request: string, agents: Parameters<typeof improve>[2],
@@ -57,6 +62,11 @@ export async function develop(request: string, agents: Parameters<typeof improve
   const { file } = parseRequest(task);
   if (agents.length < 2) throw new Error('Select two local agents for authoring and review.');
   const plan = await planBranch(slug, cwd);
+  return prepare(plan, slug, file, task, agents, status, cwd, signal);
+}
+
+async function prepare(plan: Awaited<ReturnType<typeof planBranch>>, slug: string, file: string, task: string,
+  agents: Parameters<typeof improve>[2], status: Parameters<typeof improve>[3], cwd: string, signal?: AbortSignal) {
   const git = (...args: string[]) => run(cwd, 'git', args);
   await git('ls-files', '--error-unmatch', '--', file);
   const proposal = await improve(task, '', agents, status, cwd, signal);
@@ -76,6 +86,42 @@ export async function develop(request: string, agents: Parameters<typeof improve
     applied = true;
     return backup;
   }
+  const title = 'Implement ' + slug.replaceAll('-', ' ');
+  async function publication() {
+    await verify();
+    if (!commit || !tested) throw new Error('A tested local commit is required.');
+    const remote = await git('remote', 'get-url', '--push', '--all', 'origin');
+    const match = /^(?:https:\/\/github\.com\/|git@github\.com:)([a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+?)(?:\.git)?$/.exec(remote);
+    if (!match) throw new Error('Local commit saved. Automatic publishing requires a single GitHub origin.');
+    const repo = match[1];
+    // A locally stacked feature may not have its own upstream yet.
+    const refs = (await git('for-each-ref', '--merged=' + plan.head, '--sort=-committerdate',
+      '--format=%(refname:strip=3)', 'refs/remotes/origin/')).split('\n');
+    const base = refs.includes(plan.base) ? plan.base : refs.find(ref => ref !== 'HEAD' && /^[a-zA-Z0-9][a-zA-Z0-9._/-]*$/.test(ref));
+    if (!base) throw new Error('Local commit saved. No published base found on origin.');
+    const ref = 'refs/remotes/origin/' + base;
+    const tip = await git('rev-parse', ref);
+    const commits = await git('log', '--oneline', tip + '..' + commit);
+    const summary = repo + ' · ' + plan.branch + ' → ' + base + '\n' + commits +
+      (tip !== plan.head ? '\nIncludes earlier commits from ' + plan.base + '.' : '');
+    const send = async (report: (text: string) => void) => {
+      await verify();
+      if (tip !== await git('rev-parse', ref) || remote !== await git('remote', 'get-url', '--push', '--all', 'origin')) {
+        throw new Error('Destination changed. Publishing cancelled.');
+      }
+      const auth = remote.startsWith('https:') ? ['-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential'] : [];
+      await git(...auth, 'push', '--set-upstream', 'origin', plan.branch);
+      pushed = true;
+      report('Pushed ' + plan.branch + ' to ' + repo + '. Opening draft PR…');
+      return draft(base, repo);
+    };
+    return { summary, send };
+  }
+  function draft(base: string, repo?: string) {
+    return run(cwd, 'gh', ['pr', 'create', '--draft', ...(repo ? ['--repo', repo] : []),
+      '--base', base, '--head', plan.branch, '--title', title,
+      '--body', 'Reviewed change to ' + file + '. Local tests passed.']);
+  }
   async function action(command: string, stop?: AbortSignal) {
     await verify();
     if (command === '/test') {
@@ -90,7 +136,6 @@ export async function develop(request: string, agents: Parameters<typeof improve
       applied = false;
       return 'Restored ' + file + '. The branch is still checked out.';
     }
-    const title = 'Implement ' + slug.replaceAll('-', ' ');
     if (command === '/commit' && !commit) {
       if (!tested) throw new Error('Run /test before committing.');
       await git('commit', '--only', '-m', title, '--', file);
@@ -102,15 +147,61 @@ export async function develop(request: string, agents: Parameters<typeof improve
       pushed = true;
       return 'Pushed ' + plan.branch + ' to origin.';
     }
-    if (command === '/pr' && pushed) {
-      return run(cwd, 'gh', ['pr', 'create', '--draft', '--base', plan.base, '--head', plan.branch,
-        '--title', title, '--body', 'Reviewed change to ' + file + '. Local tests passed.']);
-    }
+    if (command === '/pr' && pushed) return draft(plan.base);
     throw new Error('Unavailable at this stage. Use /test, /commit, /push and /pr in order.');
   }
-  return { ...proposal, apply, action, branch: plan.branch, base: plan.base };
+  return { ...proposal, apply, action, publication, branch: plan.branch, base: plan.base };
 }
 
 export async function gitStatus(cwd = root) {
   return run(cwd, 'git', ['status', '--short', '--branch']);
+}
+
+type Session = Awaited<ReturnType<typeof develop>>;
+export type Approval = (stage: 'Share source' | 'Apply & test' | 'Publish PR', detail: string) => Promise<boolean>;
+
+export async function guidedDevelopment(plan: DevelopmentPlan, options: {
+  agents: Parameters<typeof improve>[2];
+  labels: string[];
+  status: Parameters<typeof improve>[3];
+  approve: Approval;
+  report: (text: string) => void;
+  applied: (session: Session) => void;
+  signal: AbortSignal;
+}, cwd = root) {
+  const { agents, labels, status, approve, report, applied, signal } = options;
+  if (agents.length < 2) throw new Error('Select two local agents for development. No source shared.');
+  const slug = plan.slug + '-' + randomBytes(3).toString('hex');
+  const branch = await planBranch(slug, cwd);
+  signal.throwIfAborted();
+  if (!await approve('Share source', plan.goal + '\n' + branch.base + ' → ' + branch.branch +
+      '\nSend ' + plan.file + ' to ' + labels.join(' and ') + ' for editing and review?')) {
+    return 'Cancelled. No source shared.';
+  }
+  signal.throwIfAborted();
+  await branch.checkBase();
+  const proposal = await prepare(branch, plan.slug, plan.file, plan.file + ' ' + plan.goal, agents, status, cwd, signal);
+  signal.throwIfAborted();
+  report(proposal.diff + '\n\nReview · ' + proposal.review);
+  if (!await approve('Apply & test', 'Create ' + proposal.branch + ', apply ' + proposal.file +
+      ', run local tests with the edited code and commit only if they pass?')) {
+    return 'Proposal discarded. No files changed.';
+  }
+  signal.throwIfAborted();
+  const backup = await proposal.apply(proposal.id);
+  applied(proposal);
+  report('Saved ' + proposal.file + '. Backup: ' + backup + '\nRunning local tests…');
+  signal.throwIfAborted();
+  report(await proposal.action('/test', signal));
+  signal.throwIfAborted();
+  const saved = await proposal.action('/commit');
+  report(saved);
+  signal.throwIfAborted();
+  const release = await proposal.publication();
+  signal.throwIfAborted();
+  if (!await approve('Publish PR', release.summary + '\nPush these commits to GitHub and open a draft pull request?')) {
+    return saved + '. Kept locally.';
+  }
+  signal.throwIfAborted();
+  return 'Draft pull request · ' + await release.send(report);
 }

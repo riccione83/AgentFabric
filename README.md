@@ -107,6 +107,28 @@ LAN and SSH workers do not participate in this flow. Local CLIs may transmit the
 
 ## Developer mode
 
+### Ask Atlas in chat
+
+Start from a clean Git checkout with development dependencies installed and select two local agents. In full-screen chat, ask for a change in your own language.
+
+```text
+Add a count of idle workers to Agent Radar, test the change and open a draft pull request.
+```
+
+Atlas uses the planning turn to choose between discussion and development. It selects one allowlisted TypeScript file from a module list and suggests a branch name. It has not read the full repository at this point. Check the proposed scope before proceeding.
+
+Use **F8** to approve the current step or **Esc** to decline. Scroll with the arrow keys or Page Up and Page Down. Return to the bottom with End to approve.
+
+| Approval | What Atlas does next | If declined |
+| --- | --- | --- |
+| Share source | Sends the file and goal to the first local CLI for editing, checks TypeScript, then asks the second local CLI to review | No source shared |
+| Apply & test | Creates the branch, applies the reviewed diff, runs the local test suite and commits only on success | No file or branch changes |
+| Publish PR | Pushes the listed commits to GitHub and opens a draft PR, leaving merge to you | The commit stays local |
+
+Read the diff before approving execution. Tests can run edited code on your machine. A failed test leaves the change on the feature branch for inspection or `/rollback`. Automatic publishing requires an authenticated GitHub CLI and one GitHub push URL for origin. Atlas prefers the starting branch when it is a known published ancestor. Otherwise it proposes a published ancestor from local Git references. Check the displayed target and earlier commits, especially when stacking changes.
+
+### Manual controls
+
 In a clean Git checkout, select two local agents and use the full-screen chat. The first writes a one-file proposal and the second must approve it. A branch name is a lowercase slug of up to 60 characters. Choose a new name for each run.
 
 ```text
