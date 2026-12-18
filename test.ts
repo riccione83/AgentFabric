@@ -378,3 +378,26 @@ test('developer mode protects the base, checks review and commits only the teste
     assert.equal(await git('status', '--porcelain'), '');
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
+
+test('F6 opens compact Radar for four slots and restores the chat draft', async () => {
+  // Isolate terminal event handlers from the test runner and force immediate redraws.
+  const { execFile } = await import('node:child_process');
+  const { promisify, stripVTControlCharacters } = await import('node:util');
+  const { stderr } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import { chat } from './tui.ts';
+    process.stdin.setRawMode = () => {};
+    Object.assign(process.stderr, { columns: 48, rows: 15 });
+    const slots = Array.from({length: 4}, () => ({ label: 'codex@localhost', execute: async () => 'ok' }));
+    const done = chat(slots, async () => 'ok');
+    const press = (name, text = '') => process.stdin.emit('keypress', text, { name });
+    press('d', 'draft');
+    press('f6');
+    process.stderr.emit('resize');
+    press('f6');
+    process.stderr.emit('resize');
+    press('f10');
+    await done;
+  `], { timeout: 5000 });
+  const frames = stripVTControlCharacters(stderr);
+  assert.match(frames, /Agent Radar.*0 running.*Slot 4.*F6 Chat.*Chat.*draft/s);
+});

@@ -60,11 +60,14 @@ The full-screen interface needs at least 48 columns and 15 rows. On macOS, hold 
 | Chat | F1 or `/help` | Show shortcuts |
 | Chat | F2 or `/team` | List selected workers |
 | Chat | F3 or Tab | Toggle assignments and replies |
+| Chat or Radar | F6 | Toggle Agent Radar without losing the draft or scroll position |
 | Active turn | F5, Esc, Ctrl+C or `/stop` | Cancel the entire turn and keep the team |
 | Chat | ↑ / ↓ · Page Up / Down · End | Scroll or jump to the latest message |
 | Input | Ctrl+U · `/paste` | Clear the draft or begin multiline input. Finish with `/end` on its own line |
 | Chat | `/reset` | Clear messages, context and any pending edit |
 | Idle | F10 or `/exit` | End the session |
+
+**Agent Radar** shows Atlas and each worker, elapsed time, task, connection state and running, completed and failed counts. LAN workers with telemetry also show the age of their last signal. Local availability indicates a configured slot, not a provider health check. Narrow layouts shorten task text. Press F6 to resume typing, or F1 or F2 to open help or the team in chat.
 
 F5 preserves the draft. Older LAN workers may continue after cancellation. Stopping a request cannot reverse provider charges. The terminal keeps up to 100 messages and passes the last 8,000 characters of turn history to Atlas. AgentFabric keeps chat history in memory. Provider retention policies apply separately.
 
