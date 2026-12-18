@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import type { Call } from './fabric.ts';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const sources = ['agent.ts', 'discovery.ts', 'fabric.ts', 'improve.ts', 'lan.ts', 'lan.test.ts',
+const sources = ['developer.ts', 'agent.ts', 'discovery.ts', 'fabric.ts', 'improve.ts', 'lan.ts', 'lan.test.ts',
   'master.ts', 'prompt.ts', 'support.ts', 'test.ts', 'tui.ts', 'worker.ts'];
 
 export function parseRequest(request: string) {
@@ -133,5 +133,5 @@ export async function improve(request: string, previous: string, agents: Call[],
     await rename(staged, join(dir, file));
     return join(backup, file);
   }
-  return { file, diff, review, id, apply };
+  return { file, diff, review, id, apply, result };
 }

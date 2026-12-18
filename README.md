@@ -60,11 +60,14 @@ The full-screen interface needs at least 48 columns and 15 rows. On macOS, hold 
 | Chat | F1 or `/help` | Show shortcuts |
 | Chat | F2 or `/team` | List selected workers |
 | Chat | F3 or Tab | Toggle assignments and replies |
+| Chat or Radar | F6 | Toggle Agent Radar without losing the draft or scroll position |
 | Active turn | F5, Esc, Ctrl+C or `/stop` | Cancel the entire turn and keep the team |
 | Chat | ↑ / ↓ · Page Up / Down · End | Scroll or jump to the latest message |
 | Input | Ctrl+U · `/paste` | Clear the draft or begin multiline input. Finish with `/end` on its own line |
 | Chat | `/reset` | Clear messages, context and any pending edit |
 | Idle | F10 or `/exit` | End the session |
+
+**Agent Radar** shows Atlas and each worker, elapsed time, task, connection state and running, completed and failed counts. LAN workers with telemetry also show the age of their last signal. Local availability indicates a configured slot, not a provider health check. Narrow layouts shorten task text. Press F6 to resume typing, or F1 or F2 to open help or the team in chat.
 
 F5 preserves the draft. Older LAN workers may continue after cancellation. Stopping a request cannot reverse provider charges. The terminal keeps up to 100 messages and passes the last 8,000 characters of turn history to Atlas. AgentFabric keeps chat history in memory. Provider retention policies apply separately.
 
@@ -101,6 +104,21 @@ Install development dependencies with `npm ci`. In full-screen chat, select loca
 | Verify | AgentFabric checks for changed sources and backs up the original in `.backup-*/`. Review the saved change, run tests and restart to load it. |
 
 LAN and SSH workers do not participate in this flow. Local CLIs may transmit the source to their providers. Share only code you are authorized to disclose. Model review and type checking can miss defects.
+
+## Developer mode
+
+In a clean Git checkout, select two local agents and use the full-screen chat. The first writes a one-file proposal and the second must approve it. A branch name is a lowercase slug of up to 60 characters. Choose a new name for each run.
+
+```text
+/dev welcome-hint tui.ts Show a concise F1 shortcut in the empty chat view.
+```
+
+1. Inspect the proposed base and branch, review and diff. Use `/discard` to leave Git untouched.
+2. `/apply <code>` creates and checks out `feature/welcome-hint` from your current commit and saves the reviewed change. Inspect generated code before running it.
+3. `/test` runs the local Node test suite, including the edited code it imports. `/commit` records the tested file. Before committing, `/rollback` restores the reviewed file and keeps the new branch checked out.
+4. `/push` publishes the branch to origin. `/pr` uses an authenticated GitHub CLI to open a draft against the starting branch, which must also exist on GitHub. Neither command merges changes.
+
+Use `/status` to see the current branch and working tree. Keep the session open through the workflow. Resetting chat or restarting loses the in-memory action state, while files and commits stay on disk. Manual edits or branch changes block subsequent actions. The application does not install Git, configure remotes or manage credentials.
 
 ## Other ways to run
 
