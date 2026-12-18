@@ -316,3 +316,65 @@ test('report both local timeouts without exposing stderr', async () => {
     message: ['Hermes', 'Apollo'].map(name => name + ' · ' + basename(process.execPath) + ' · timeout after 0.25 s.').join('\n'),
   });
 });
+
+test('developer mode protects the base, checks review and commits only the tested edit', async () => {
+  const { develop, planBranch, gitStatus } = await import('./developer.ts');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { mkdtemp, readFile, writeFile, copyFile, rm, readdir } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await mkdtemp(join(tmpdir(), 'af-dev-'));
+  const git = async (...args: string[]) => (await promisify(execFile)('git', args, { cwd: dir })).stdout.trim();
+  try {
+    for (const file of (await readdir('.')).filter(name => name.endsWith('.ts'))) {
+      await copyFile(file, join(dir, file));
+    }
+    await copyFile('.gitignore', join(dir, '.gitignore'));
+    // Never recursively invoke this suite from the test repository.
+    await writeFile(join(dir, 'test.ts'), 'export {};\n');
+    await git('init', '-b', 'main');
+    await git('config', 'user.email', 'test@example.invalid');
+    await git('config', 'user.name', 'AgentFabric Test');
+    await git('config', 'commit.gpgsign', 'false');
+    await git('add', '.');
+    await git('commit', '-m', 'Initial fixture');
+    const base = await git('rev-parse', 'HEAD');
+    const author = async () => JSON.stringify([{ before: 'export function readPrompt', after: '// Example\nexport function readPrompt' }]);
+    const review = async () => '{"approved":true,"reason":"OK"}';
+    const propose = (slug: string) => develop(slug + ' prompt.ts add comment', [author, review], () => {}, dir);
+    await assert.rejects(planBranch('../main', dir), /lowercase/);
+    await assert.rejects(develop('demo prompt.ts test', [author], () => {}, dir), /two local/);
+    const proposal = await propose('demo');
+    await assert.rejects(proposal.apply('bad'), /confirmation/);
+    assert.equal(await gitStatus(dir), '## main');
+    const path = join(dir, 'prompt.ts');
+    const original = await readFile(path, 'utf8');
+    await writeFile(path, original + '// user edit');
+    await assert.rejects(proposal.apply(proposal.id), /clean/);
+    await writeFile(path, original);
+    await proposal.apply(proposal.id);
+    assert.equal(await git('branch', '--show-current'), 'feature/demo');
+    await assert.rejects(proposal.action('/commit'), /test/);
+    await assert.rejects(proposal.action('/push'), /Unavailable/);
+    await assert.rejects(proposal.action('/pr'), /Unavailable/);
+    await proposal.action('/test');
+    await writeFile(path, original + '// unrelated edit');
+    await assert.rejects(proposal.action('/commit'), /changed/);
+    await assert.rejects(proposal.action('/rollback'), /changed/);
+    await writeFile(path, proposal.result);
+    await proposal.action('/commit');
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts');
+    assert.equal(await git('rev-parse', 'main'), base);
+    const remote = join(dir, '.git', 'test-remote.git');
+    await git('init', '--bare', remote);
+    await git('remote', 'add', 'origin', remote);
+    await proposal.action('/push');
+    assert.equal(await git('rev-parse', 'origin/feature/demo'), await git('rev-parse', 'HEAD'));
+    await assert.rejects(planBranch('demo', dir), /already exists/);
+    const rollback = await propose('rollback');
+    await rollback.apply(rollback.id);
+    await rollback.action('/rollback');
+    assert.equal(await git('status', '--porcelain'), '');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

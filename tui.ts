@@ -1,6 +1,7 @@
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
 import { improve } from './improve.ts';
+import { develop, gitStatus } from './developer.ts';
 import { orchestrate, type Call, type Update } from './fabric.ts';
 
 export type Member = { label: string; execute: Call; edit?: Call; connected?: () => boolean; live?: boolean; canCancel?: boolean };
@@ -185,7 +186,9 @@ export function chat(team: Member[], master: Call) {
   let rows: Row[] = [];
   let lastAnswer = '';
   let turn: AbortController | undefined;
-  let pending: Awaited<ReturnType<typeof improve>> | undefined;
+  type DeveloperProposal = Awaited<ReturnType<typeof develop>>;
+  let pending: Awaited<ReturnType<typeof improve>> | DeveloperProposal | undefined;
+  let session: DeveloperProposal | undefined;
   const editors = team.flatMap((member, i) => member.edit ? [{ call: member.edit, i: i + 1 }] : []).slice(0, 2);
   let cached: string[] = [], cachedWidth = 0;
   const labels = team.map(m => m.label);
@@ -255,6 +258,7 @@ export function chat(team: Member[], master: Call) {
   }
   function preview() {
     if (!pending) throw new Error('No pending proposal.');
+    if ('branch' in pending) add({ author: 'Developer Mode', text: pending.base + ' -> ' + pending.branch });
     add({ author: 'Change · ' + pending.file, text: pending.diff });
     add({ author: 'Atlas · TypeScript OK', text: pending.review +
       '\nReview changes with ↑↓. /apply ' + pending.id + ' to save · /discard to reject.' });
@@ -263,30 +267,51 @@ export function chat(team: Member[], master: Call) {
     busy = true;
     scroll = 0;
     try {
-      if (line === '/discard') {
+      const command = line.split(/\s/, 1)[0];
+      if (['/status', '/test', '/commit', '/push', '/pr', '/rollback', '/diff', '/discard'].includes(command) && line !== command) {
+        throw new Error(command + ' takes no arguments.');
+      }
+      if (line === '/status') {
+        add({ author: 'Developer Mode', text: await gitStatus() });
+      } else if (['/test', '/commit', '/push', '/pr', '/rollback'].includes(line)) {
+        if (!session) throw new Error('Apply a /dev proposal first.');
+        if (line === '/test') turn = new AbortController();
+        const result = await session.action(line, turn?.signal);
+        if (line === '/rollback') session = undefined;
+        add({ author: 'Developer Mode', text: result });
+      } else if (line === '/discard') {
         pending = undefined;
         add({ author: 'Atlas', text: 'No pending changes.' });
       } else if (line === '/diff') {
         preview();
-      } else if (line.startsWith('/apply')) {
+      } else if (command === '/apply') {
         if (!pending) throw new Error('No pending proposal.');
         const backup = await pending.apply(line.slice(6).trim());
+        if ('action' in pending) {
+          session = pending;
+          add({ author: 'Developer Mode', text: 'Change applied. Backup: ' + backup + '\nNext: /test · /commit · /push · /pr · /rollback' });
+        } else {
+          add({ author: 'Atlas', text: 'Change applied. Restart to load it. Backup: ' + backup });
+        }
         pending = undefined;
-        add({ author: 'Atlas', text: 'Change applied. Restart to load it. Backup: ' + backup });
       } else {
         if (pending) throw new Error('Apply the pending proposal first or use /discard.');
         resetRows();
         add({ author: 'You', text: line });
         update(0, 'planning');
         turn = new AbortController();
-        pending = await improve(line.slice(8), lastAnswer, editors.map(editor => editor.call), phase => {
+        const agents = editors.map(editor => editor.call);
+        const status: Parameters<typeof improve>[3] = phase => {
           rows[0].phase = phase;
           if (phase === 'checking') update(editors[0].i, 'completed');
           else {
             const author = phase === 'writing';
             update(editors[author ? 0 : 1].i, 'working', author ? 'Author' : 'Reviewer', phase);
           }
-        }, undefined, turn.signal);
+        };
+        pending = command === '/dev'
+          ? await develop(line.slice(4).trim(), agents, status, undefined, turn.signal)
+          : await improve(line.slice(8), lastAnswer, agents, status, undefined, turn.signal);
         if (editors[1]) update(editors[1].i, 'completed');
         update(0, 'completed');
         preview();
@@ -316,7 +341,7 @@ export function chat(team: Member[], master: Call) {
       const row = rows[i + 1];
       const online = member.connected?.() ?? true;
       const source = member.label.replace('@localhost', ' · local');
-      const state = online ? activity(row, now) : red('disconnesso');
+      const state = online ? activity(row, now) : red('disconnected');
       const text = '  ' + (online ? mint('● ') : red('○ ')) + row.name.slice(0, 12).padEnd(12) +
         dim(source) + '  ' + state + (member.live === false ? gold('  no telemetry') : '');
       const room = width - stripVTControlCharacters(text).length - 4;
@@ -369,7 +394,9 @@ export function chat(team: Member[], master: Call) {
         'F2 · team    F3 or Tab · details    F5 or /stop · stop turn    F10 or /exit · exit',
         '/team · workers    /reset · clear chat    /paste · multiline input',
         '/improve tui.ts <goal> · share source with local agents and the last answer with the author.',
+        '/dev <slug> <file.ts> <goal> · propose a change on a branch',
         '/diff · review    /apply <code> · save    /discard · reject',
+        '/status · Git status    After /apply: /test · /commit · /push · /pr · /rollback',
       ].join('\n') });
       scroll = 0;
       return;
@@ -400,11 +427,11 @@ export function chat(team: Member[], master: Call) {
       if (!question) return;
       if (question === '/exit') return finish();
       if (question === '/paste') { manual = true; return; }
-      if (/^\/(improve|apply|discard|diff)(?:\s|$)/.test(question)) {
+      if (/^\/(improve|dev|apply|discard|diff|status|test|commit|push|pr|rollback)(?:\s|$)/.test(question)) {
         void codeCommand(question);
         return;
       }
-      if (question === '/reset') { pending = undefined; lastAnswer = history = ''; messages = []; resetRows(); cachedWidth = scroll = 0; return; }
+      if (question === '/reset') { pending = session = undefined; lastAnswer = history = ''; messages = []; resetRows(); cachedWidth = scroll = 0; return; }
       if (question === '/team') return showTeam();
       void submit(question);
       return;

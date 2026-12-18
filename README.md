@@ -102,6 +102,21 @@ Install development dependencies with `npm ci`. In full-screen chat, select loca
 
 LAN and SSH workers do not participate in this flow. Local CLIs may transmit the source to their providers. Share only code you are authorized to disclose. Model review and type checking can miss defects.
 
+## Developer mode
+
+In a clean Git checkout, select two local agents and use the full-screen chat. The first writes a one-file proposal and the second must approve it. A branch name is a lowercase slug of up to 60 characters. Choose a new name for each run.
+
+```text
+/dev welcome-hint tui.ts Show a concise F1 shortcut in the empty chat view.
+```
+
+1. Inspect the proposed base and branch, review and diff. Use `/discard` to leave Git untouched.
+2. `/apply <code>` creates and checks out `feature/welcome-hint` from your current commit and saves the reviewed change. Inspect generated code before running it.
+3. `/test` runs the local Node test suite, including the edited code it imports. `/commit` records the tested file. Before committing, `/rollback` restores the reviewed file and keeps the new branch checked out.
+4. `/push` publishes the branch to origin. `/pr` uses an authenticated GitHub CLI to open a draft against the starting branch, which must also exist on GitHub. Neither command merges changes.
+
+Use `/status` to see the current branch and working tree. Keep the session open through the workflow. Resetting chat or restarting loses the in-memory action state, while files and commits stay on disk. Manual edits or branch changes block subsequent actions. The application does not install Git, configure remotes or manage credentials.
+
 ## Other ways to run
 
 **Plain chat** uses numbered selection. Pairing input in this mode is visible.

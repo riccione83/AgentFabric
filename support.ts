@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { checkCodex, ProviderError, type Check } from './agent.ts';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
-const files = ['agent.ts','fabric.ts','master.ts','test.ts','worker.ts','lan.ts','lan.test.ts',
+const files = ['developer.ts', 'agent.ts','fabric.ts','master.ts','test.ts','worker.ts','lan.ts','lan.test.ts',
   'discovery.ts','prompt.ts','tui.ts','improve.ts','Start-Windows.cmd','package.json','package-lock.json','README.md',
   'support.ts','Diagnose.cmd','Update.cmd'];
 
