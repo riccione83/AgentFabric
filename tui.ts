@@ -184,6 +184,7 @@ export function chat(team: Member[], master: Call) {
   let cursor = 0, scroll = 0, page = 5, synthesis = 0;
   let busy = false, details = false, paste = false, manual = false;
   let rows: Row[] = [];
+  let radar = false;
   let lastAnswer = '';
   let turn: AbortController | undefined;
   type DeveloperProposal = Awaited<ReturnType<typeof develop>>;
@@ -324,7 +325,36 @@ export function chat(team: Member[], master: Call) {
       add({ author: 'Changes', text: error instanceof Error ? error.message : 'Operation failed.', error: true });
     } finally { turn = undefined; busy = false; }
   }
+  function renderRadar(width: number, height: number) {
+    const lines = header('Agent Radar', width);
+    const now = Date.now();
+    const workers = rows.slice(1);
+    const running = workers.filter(r => r.started !== undefined && r.ended === undefined).length;
+    const completed = workers.filter(r => r.phase === 'completed').length;
+    const failed = workers.filter(r => r.phase === 'error').length;
+    const compact = height < 7 + workers.length * 3;
+    const clip = (s: string, limit: number) => wrap(clean(s).replace(/\s+/g, ' '), limit)[0];
+    lines.push('  ' + gold(running + ' running') + mint('  ' + completed + ' completed') + red('  ' + failed + ' failed'),
+      '  ' + purple('Atlas') + dim('  Codex@localhost  ') + activity(rows[0], now));
+    workers.forEach((row, i) => {
+      const member = team[i];
+      const online = member.connected?.() ?? true;
+      const state = activity(row, now);
+      const room = Math.max(1, width - stripVTControlCharacters(state).length - 6);
+      lines.push('  ' + (online ? mint('● ') : red('○ ')) + purple(clip(row.name, room)) + '  ' + state);
+      const source = clip(member.label, compact ? Math.floor(width / 2) : width - 20);
+      const connection = online ? mint('online') : red('offline');
+      lines.push('    ' + dim(source) + ' ' + connection + (compact && row.task
+        ? '  ' + clip(row.task, width - Math.floor(width / 2) - 14) : ''));
+      if (!compact) lines.push('    ' + dim(clip(row.task, width - 4)));
+    });
+    while (lines.length < height - 2) lines.push('');
+    lines.push(notice ? gold('  ' + clip(notice, width - 2)) : dim('─'.repeat(width)),
+      '  ' + mint('F6') + ' Chat  ' + gold('F5') + ' Stop  ' + mint('F1') + ' Help  ' + mint('F2') + ' Team');
+    return lines;
+  }
   function view(width: number, height: number) {
+    if (radar) return renderRadar(width, height);
     const lines = header(details ? 'Contributions' : 'Chat', width);
     const online = team.filter(member => member.connected?.() ?? true).length;
     if (width >= 64) lines[0] += dim('     ·     ') + mint(online + '/' + team.length + ' available');
@@ -375,7 +405,7 @@ export function chat(team: Member[], master: Call) {
       '↑↓ Scroll   ↵ Send   /improve   /reset';
     lines.push(notice ? gold('  ' + notice) : dim('  ' + hint),
       '  ' + mint('F1') + ' Help  ' + (width >= 60 ? mint('F2') + ' Team  ' : '') + mint('F3') + (details ? ' Chat  ' : ' Details  ') +
-      gold('F5') + ' Stop  ' + mint('F10') + ' Exit');
+      gold('F5') + ' Stop  ' + (width >= (details ? 47 : 50) ? mint('F6') + ' Radar  ' : '') + mint('F10') + ' Exit');
     return lines;
   }
   return screen<void>(view, (key, text, finish) => {
@@ -388,10 +418,13 @@ export function chat(team: Member[], master: Call) {
       if (busy) { notice = 'Press F5 to stop the turn first.'; return; }
       return finish();
     }
+    if (!paste && key.name === 'f6') { radar = !radar; return; }
+    if (!paste && (key.name === 'f1' || key.name === 'f2')) radar = false;
+    if (radar) return;
     if (!paste && (key.name === 'f1' || (enter && draft === '/help'))) {
       if (enter) { draft = ''; cursor = 0; }
       add({ author: 'Help', text: [
-        'F2 · team    F3 or Tab · details    F5 or /stop · stop turn    F10 or /exit · exit',
+        'F2 · team    F3 or Tab · details    F5 or /stop · stop turn    F6 Radar    F10 or /exit · exit',
         '/team · workers    /reset · clear chat    /paste · multiline input',
         '/improve tui.ts <goal> · share source with local agents and the last answer with the author.',
         '/dev <slug> <file.ts> <goal> · propose a change on a branch',
