@@ -117,7 +117,9 @@ export async function orchestrate(goal: string, master: Call, workers: Call[], u
         response = await run();
       } catch (error) {
         signal?.throwIfAborted();
-        if (!(error instanceof Error) || error.name === 'AbortError' ||
+        if (!(error instanceof Error) || error.name === 'AbortError') throw error;
+        const code = error.message.match(/\b([A-Z]\d{2})\b/)?.[1];
+        if (code ? code !== 'N01' :
             !/temporar|transient|timeout|timed out|rate limit|overloaded|unavailable|ECONNRESET|ETIMEDOUT|EAI_AGAIN|\b(?:408|429|500|502|503|504)\b/i.test(error.message)) throw error;
         response = await run();
       }

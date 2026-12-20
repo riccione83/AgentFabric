@@ -570,3 +570,35 @@ test('a skipped or missing generated test blocks the commit', async () => {
     assert.throws(() => verifyGeneratedTests(tap + suffix, ['new case']), /blocked/);
   }
 });
+
+test('Retry never repeats M01 model failures or successful siblings', async () => {
+  const { orchestrate } = await import('./fabric.ts');
+  const { diagnosis } = await import('./agent.ts');
+  const message = diagnosis('model_not_found');
+  assert.match(message, /\bM01\b/);
+  let failures = 0;
+  let siblings = 0;
+  const master = async () => JSON.stringify([{ name: 'Apollo', task: 'First' }, { name: 'Luna', task: 'Second' }]);
+  await assert.rejects(orchestrate('Review', master, [
+    async () => { failures++; throw new Error(`codex failed (exit 1). ${message}`); },
+    async () => { siblings++; return 'Done'; },
+  ], () => {}), /\bM01\b/);
+  assert.equal(failures, 1);
+  assert.equal(siblings, 1);
+});
+
+test('Retry repeats N01 network failures exactly once without repeating successful siblings', async () => {
+  const { orchestrate } = await import('./fabric.ts');
+  const { diagnosis } = await import('./agent.ts');
+  const message = diagnosis('connection refused');
+  assert.match(message, /\bN01\b/);
+  let failures = 0;
+  let siblings = 0;
+  const master = async () => JSON.stringify([{ name: 'Apollo', task: 'First' }, { name: 'Luna', task: 'Second' }]);
+  await assert.rejects(orchestrate('Review', master, [
+    async () => { failures++; throw new Error(`codex failed (exit 1). ${message}`); },
+    async () => { siblings++; return 'Done'; },
+  ], () => {}), /\bN01\b/);
+  assert.equal(failures, 2);
+  assert.equal(siblings, 1);
+});
