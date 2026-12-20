@@ -47,7 +47,7 @@ flowchart LR
 
 In chat, Atlas can use a subset of the selected slots. In a single run, Atlas assigns one task to every requested slot. Multiple slots can use the same provider. A successful turn with *N* assignments makes *N + 2* model calls, including planning and synthesis.
 
-Each provider call has a five-minute deadline. SSH and LAN requests allow another 30 seconds. If a worker fails, Atlas waits for the others and reports errors by name. It skips synthesis and does not retry automatically.
+Each provider call has a five-minute deadline. SSH and LAN requests allow another 30 seconds. Atlas waits for all workers. In chat, if at least one reply arrives, Atlas synthesizes the available answers and is instructed to disclose missing contributions. Single runs require every reply. If all workers fail, Atlas reports their errors by name and skips synthesis.
 
 ## Terminal controls
 
@@ -125,7 +125,7 @@ Use **F8** to approve the current step or **Esc** to decline. Scroll with the ar
 | Apply & test | Creates the branch, applies the reviewed diff, runs the local test suite and commits only on success | No file or branch changes |
 | Publish PR | Pushes the listed commits to GitHub and opens a draft PR, leaving merge to you | The commit stays local |
 
-Read the diff before approving execution. Tests can run edited code on your machine. A failed test leaves the change on the feature branch for inspection or `/rollback`. Automatic publishing requires an authenticated GitHub CLI and one GitHub push URL for origin. Atlas prefers the starting branch when it is a known published ancestor. Otherwise it proposes a published ancestor from local Git references. Check the displayed target and earlier commits, especially when stacking changes.
+Read the diff before approving execution. Tests can run edited code on your machine. If the local suite reports assertion failures, Atlas can try up to three repairs on the same file. It shares a short summary with the author (failing test names, locations and assertion operators). Each repair requires a TypeScript check, peer review and **F8** approval before another test run. This also applies to manual `/test`. Test files, runner errors, timeouts and permission failures skip automatic repair. If a repair is declined or the limit is reached, the uncommitted change stays on the branch for inspection or `/rollback`. Automatic publishing requires an authenticated GitHub CLI and one GitHub push URL for origin. Atlas prefers the starting branch when it is a known published ancestor. Otherwise it proposes a published ancestor from local Git references. Check the displayed target and earlier commits, especially when stacking changes.
 
 ### Manual controls
 

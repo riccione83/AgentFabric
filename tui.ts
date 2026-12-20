@@ -211,6 +211,7 @@ export function chat(team: Member[], master: Call) {
     if (index && team[index - 1].live && ['received', 'started', 'output'].includes(phase)) row.pulse = now;
     if (phase === 'working') {
       rows[0].phase = 'waiting';
+      row.ended = undefined;
       row.started = now;
       row.name = name!;
       row.task = task!;
@@ -267,6 +268,11 @@ export function chat(team: Member[], master: Call) {
       resolve(ok);
     } };
   });
+  function reportDevelopment(text: string) {
+    if (rows[0].phase === 'reviewing') update(editors[1].i, 'completed');
+    add({ author: 'Developer Mode', text });
+    scroll = 0;
+  }
   async function submit(question: string) {
     turn = new AbortController();
     busy = true; scroll = 0; resetRows();
@@ -282,11 +288,7 @@ export function chat(team: Member[], master: Call) {
             labels: editors.map(editor => labels[editor.i - 1]),
             status, approve, signal,
             applied: proposal => { session = proposal; },
-            report: text => {
-              if (rows[0].phase === 'reviewing') update(editors[1].i, 'completed');
-              add({ author: 'Developer Mode', text });
-              scroll = 0;
-            },
+            report: reportDevelopment,
           });
           update(0, 'completed');
           return result;
@@ -305,7 +307,8 @@ export function chat(team: Member[], master: Call) {
   }
   function preview() {
     if (!pending) throw new Error('No pending proposal.');
-    if ('branch' in pending) add({ author: 'Developer Mode', text: pending.base + ' -> ' + pending.branch });
+    if ('branch' in pending) add({ author: 'Developer Mode', text: pending.base + ' -> ' + pending.branch +
+      '\n/test may share failing test names, locations and operators with the author for up to three reviewed repairs.' });
     add({ author: 'Change · ' + pending.file, text: pending.diff });
     add({ author: 'Atlas · TypeScript OK', text: pending.review +
       '\nReview changes with ↑↓. /apply ' + pending.id + ' to save · /discard to reject.' });
@@ -322,7 +325,14 @@ export function chat(team: Member[], master: Call) {
         add({ author: 'Developer Mode', text: await gitStatus() });
       } else if (['/test', '/commit', '/push', '/pr', '/rollback'].includes(line)) {
         if (!session) throw new Error('Apply a /dev proposal first.');
-        if (line === '/test') turn = new AbortController();
+        if (line === '/test') {
+          resetRows();
+          update(0, 'planning');
+          turn = new AbortController();
+          const passed = await session.testAndRepair(approve, reportDevelopment, turn.signal);
+          update(0, passed ? 'completed' : 'stopped');
+          return;
+        }
         const result = await session.action(line, turn?.signal);
         if (line === '/rollback') session = undefined;
         add({ author: 'Developer Mode', text: result });

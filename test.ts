@@ -331,7 +331,7 @@ async function withProject(check: (dir: string, git: (...args: string[]) => Prom
     }
     await copyFile('.gitignore', join(dir, '.gitignore'));
     // Never recursively invoke this suite from the test repository.
-    await writeFile(join(dir, 'test.ts'), 'export {};\n');
+    await writeFile(join(dir, 'test.ts'), "import test from 'node:test'; test('fixture', () => {});\n");
     await git('init', '-b', 'main');
     await git('config', 'user.email', 'test@example.invalid');
     await git('config', 'user.name', 'AgentFabric Test');
@@ -471,5 +471,64 @@ test('guided changes stop at each declined permission and preserve the tested lo
     assert.ok(events.includes('Local tests passed.'));
     assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts');
     assert.equal(await git('branch', '-r'), 'origin/main');
+  });
+});
+
+test('chat synthesizes available replies without forwarding internal failures', async () => {
+  let calls = 0;
+  const answer = await orchestrate('test', async prompt => {
+    if (++calls === 1) return '[{"slot":2,"name":"A","task":"x"},{"slot":1,"name":"B","task":"y"}]';
+    assert.doesNotMatch(prompt, /PRIVATE/);
+    const data = JSON.parse(prompt.split('\n').at(-1)!);
+    assert.deepEqual(data.missing, [{ name: 'A', task: 'x' }]);
+    assert.deepEqual(data.answers, [{ name: 'B', task: 'y', answer: 'ok' }]);
+    return 'partial';
+  }, [async () => 'ok', async () => { throw new Error('PRIVATE'); }], () => {}, { labels: ['one','two'], history: '' });
+  assert.equal(answer, 'partial');
+});
+
+test('runner timeouts and denied permissions have distinct diagnostics', async () => {
+  const { testFailure } = await import('./developer.ts');
+  assert.match(testFailure(Object.assign(new Error(), { code: 'EACCES' })).message, /Permission denied/);
+  assert.match(testFailure(Object.assign(new Error(), { killed: true })).message, /90 seconds/);
+  assert.doesNotMatch(testFailure(new Error('PRIVATE')).message, /PRIVATE/);
+});
+
+test('a failed repair triggers a second reviewed edit, then tests unlock commit', async () => {
+  const { develop } = await import('./developer.ts');
+  const { appendFile, writeFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  await withProject(async (dir, git) => {
+    await appendFile(join(dir, 'prompt.ts'), 'export const value = 0;\n');
+    await writeFile(join(dir, 'test.ts'), `
+      import test from 'node:test';
+      import assert from 'node:assert/strict';
+      import { value } from './prompt.ts';
+      test('value must be three', () => assert.equal(value, 3, 'PRIVATE'));
+    `);
+    await git('commit', '-am', 'Regression fixture');
+    let count = 0, reviews = 0;
+    const proposal = await develop('fixture prompt.ts update value', [
+      async prompt => {
+        if (count) {
+          assert.match(prompt, /test.ts:5 .*value must be three/);
+          assert.doesNotMatch(prompt, /PRIVATE/);
+        }
+        return JSON.stringify([{ before: 'value = ' + count, after: 'value = ' + (++count) }]);
+      },
+      async () => { reviews++; return '{"approved":true,"reason":"ok"}'; },
+    ], () => {}, dir);
+    await proposal.apply(proposal.id);
+    const approved: string[] = [];
+    const passed = await proposal.testAndRepair(async stage => {
+      approved.push(stage);
+      await assert.rejects(proposal.action('/commit'), /Run \/test/);
+      return true;
+    }, () => {}, new AbortController().signal);
+    assert.equal(passed, true);
+    assert.equal(reviews, 3);
+    assert.deepEqual(approved, ['Repair & test', 'Repair & test']);
+    await proposal.action('/commit');
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts');
   });
 });
