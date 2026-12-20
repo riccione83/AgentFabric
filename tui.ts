@@ -309,7 +309,7 @@ export function chat(team: Member[], master: Call) {
     if (!pending) throw new Error('No pending proposal.');
     if ('branch' in pending) add({ author: 'Developer Mode', text: pending.base + ' -> ' + pending.branch +
       '\n/test may share failing test names, locations and operators with the author for up to three reviewed repairs.' });
-    add({ author: 'Change · ' + pending.file, text: pending.diff });
+    add({ author: 'Change · ' + pending.file + (pending.tests ? ' + test.ts' : ''), text: pending.diff });
     add({ author: 'Atlas · TypeScript OK', text: pending.review +
       '\nReview changes with ↑↓. /apply ' + pending.id + ' to save · /discard to reject.' });
   }

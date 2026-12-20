@@ -331,7 +331,7 @@ async function withProject(check: (dir: string, git: (...args: string[]) => Prom
     }
     await copyFile('.gitignore', join(dir, '.gitignore'));
     // Never recursively invoke this suite from the test repository.
-    await writeFile(join(dir, 'test.ts'), "import test from 'node:test'; test('fixture', () => {});\n");
+    await writeFile(join(dir, 'test.ts'), "import test from 'node:test'; import assert from 'node:assert/strict'; test('fixture', () => {});\n");
     await git('init', '-b', 'main');
     await git('config', 'user.email', 'test@example.invalid');
     await git('config', 'user.name', 'AgentFabric Test');
@@ -342,13 +342,21 @@ async function withProject(check: (dir: string, git: (...args: string[]) => Prom
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
+function fixtureProposal(before: string, after: string, name = 'prompt is exported') {
+  return JSON.stringify({
+    edits: [{ before, after }],
+    tests: [{ name, body: "const { readPrompt } = await import('./prompt.ts'); assert.equal(typeof readPrompt, 'function');" }],
+  });
+}
+
 test('developer mode protects the base, checks review and commits only the tested edit', async () => {
   const { develop, planBranch, gitStatus } = await import('./developer.ts');
   const { readFile, writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
   await withProject(async (dir, git) => {
     const base = await git('rev-parse', 'HEAD');
-    const author = async () => JSON.stringify([{ before: 'export function readPrompt', after: '// Example\nexport function readPrompt' }]);
+    let n = 0;
+    const author = async () => fixtureProposal('export function readPrompt', '// Example\nexport function readPrompt', 'exports prompt ' + (++n));
     const review = async () => '{"approved":true,"reason":"OK"}';
     const propose = (slug: string) => develop(slug + ' prompt.ts add comment', [author, review], () => {}, dir);
     await assert.rejects(planBranch('../main', dir), /lowercase/);
@@ -367,12 +375,19 @@ test('developer mode protects the base, checks review and commits only the teste
     await assert.rejects(proposal.action('/push'), /Unavailable/);
     await assert.rejects(proposal.action('/pr'), /Unavailable/);
     await proposal.action('/test');
+    const tests = join(dir, 'test.ts');
+    const reviewed = await readFile(tests, 'utf8');
+    assert.match(reviewed, /exports prompt 1/);
+    await writeFile(tests, reviewed + '// unrelated change');
+    await assert.rejects(proposal.action('/commit'), /changed/);
+    await assert.rejects(proposal.action('/rollback'), /changed/);
+    await writeFile(tests, reviewed);
     await writeFile(path, original + '// unrelated edit');
     await assert.rejects(proposal.action('/commit'), /changed/);
     await assert.rejects(proposal.action('/rollback'), /changed/);
     await writeFile(path, proposal.result);
     await proposal.action('/commit');
-    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts');
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts\ntest.ts');
     assert.equal(await git('rev-parse', 'main'), base);
     const remote = join(dir, '.git', 'test-remote.git');
     await git('init', '--bare', remote);
@@ -383,6 +398,7 @@ test('developer mode protects the base, checks review and commits only the teste
     const rollback = await propose('rollback');
     await rollback.apply(rollback.id);
     await rollback.action('/rollback');
+    assert.equal(await readFile(tests, 'utf8'), reviewed);
     assert.equal(await git('status', '--porcelain'), '');
   });
 });
@@ -446,7 +462,7 @@ test('guided changes stop at each declined permission and preserve the tested lo
     const plan = { file: 'prompt.ts', slug: 'prompt-hint', goal: 'Add hint' };
     const run = (allow: number) => guidedDevelopment(plan, {
       agents: [
-        async () => { calls++; return JSON.stringify([{ before: 'export function readPrompt', after: '// hint\nexport function readPrompt' }]); },
+        async () => { calls++; return fixtureProposal('export function readPrompt', '// hint\nexport function readPrompt'); },
         async () => '{"approved":true,"reason":"OK"}',
       ],
       labels: ['codex', 'claude'], signal: new AbortController().signal,
@@ -469,7 +485,7 @@ test('guided changes stop at each declined permission and preserve the tested lo
     assert.match(await run(2), /Kept locally/);
     assert.deepEqual(stages, ['Share source', 'Share source', 'Apply & test', 'Share source', 'Apply & test', 'Publish PR']);
     assert.ok(events.includes('Local tests passed.'));
-    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts');
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts\ntest.ts');
     assert.equal(await git('branch', '-r'), 'origin/main');
   });
 });
@@ -514,6 +530,7 @@ test('a failed repair triggers a second reviewed edit, then tests unlock commit'
           assert.match(prompt, /test.ts:5 .*value must be three/);
           assert.doesNotMatch(prompt, /PRIVATE/);
         }
+        if (!count) return fixtureProposal('value = 0', 'value = ' + (++count));
         return JSON.stringify([{ before: 'value = ' + count, after: 'value = ' + (++count) }]);
       },
       async () => { reviews++; return '{"approved":true,"reason":"ok"}'; },
@@ -529,6 +546,27 @@ test('a failed repair triggers a second reviewed edit, then tests unlock commit'
     assert.equal(reviews, 3);
     assert.deepEqual(approved, ['Repair & test', 'Repair & test']);
     await proposal.action('/commit');
-    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts');
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts\ntest.ts');
   });
+});
+
+test('generated tests are append-only, unique, bounded and confined to callbacks', async () => {
+  const { appendTests } = await import('./improve.ts');
+  const valid = { name: 'new case', body: 'assert.equal(1, 1);' };
+  const original = "test('existing', () => {});\n";
+  const tests = await appendTests(original, [valid]);
+  assert.ok(tests.result.startsWith(original));
+  for (const input of [[], [valid, valid], [null], Array(6).fill(valid), [{ ...valid, name: 'existing' }],
+    [{ ...valid, body: 'return;' }], [{ ...valid, body: 'assert.ok(true); }); test("extra", () => {' }]]) {
+    await assert.rejects(appendTests(original, input));
+  }
+});
+
+test('a skipped or missing generated test blocks the commit', async () => {
+  const { verifyGeneratedTests } = await import('./developer.ts');
+  const tap = 'ok 1 - existing\nok 2 - new case';
+  verifyGeneratedTests(tap, ['new case']);
+  for (const suffix of [' # SKIP', ' # TODO', ' extra']) {
+    assert.throws(() => verifyGeneratedTests(tap + suffix, ['new case']), /blocked/);
+  }
 });

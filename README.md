@@ -115,7 +115,7 @@ Start from a clean Git checkout with development dependencies installed and sele
 Add a count of idle workers to Agent Radar, test the change and open a draft pull request.
 ```
 
-Atlas uses the planning turn to choose between discussion and development. It selects one allowlisted TypeScript file from a module list and suggests a branch name. It has not read the full repository at this point. Check the proposed scope before proceeding.
+Atlas uses the planning turn to choose between discussion and development. It selects one allowlisted TypeScript module and suggests a branch name. For production changes, the author also writes one to five regression tests. Atlas appends these to `test.ts` without replacing existing cases. The reviewer sees the code and new tests together. It has not read the full repository at this point. Check the proposed scope before proceeding.
 
 Use **F8** to approve the current step or **Esc** to decline. Scroll with the arrow keys or Page Up and Page Down. Return to the bottom with End to approve.
 
@@ -125,11 +125,11 @@ Use **F8** to approve the current step or **Esc** to decline. Scroll with the ar
 | Apply & test | Creates the branch, applies the reviewed diff, runs the local test suite and commits only on success | No file or branch changes |
 | Publish PR | Pushes the listed commits to GitHub and opens a draft PR, leaving merge to you | The commit stays local |
 
-Read the diff before approving execution. Tests can run edited code on your machine. If the local suite reports assertion failures, Atlas can try up to three repairs on the same file. It shares a short summary with the author (failing test names, locations and assertion operators). Each repair requires a TypeScript check, peer review and **F8** approval before another test run. This also applies to manual `/test`. Test files, runner errors, timeouts and permission failures skip automatic repair. If a repair is declined or the limit is reached, the uncommitted change stays on the branch for inspection or `/rollback`. Automatic publishing requires an authenticated GitHub CLI and one GitHub push URL for origin. Atlas prefers the starting branch when it is a known published ancestor. Otherwise it proposes a published ancestor from local Git references. Check the displayed target and earlier commits, especially when stacking changes.
+Read both diffs before approving execution. The commit is blocked unless every generated test reports a pass. Automatic repairs only edit the implementation, keeping the tests fixed. Tests can run edited code on your machine. If the local suite reports assertion failures, Atlas can try up to three repairs on the same file. It shares a short summary with the author (failing test names, locations and assertion operators). Each repair requires a TypeScript check, peer review and **F8** approval before another test run. This also applies to manual `/test`. Test files, runner errors, timeouts and permission failures skip automatic repair. If a repair is declined or the limit is reached, the uncommitted change stays on the branch for inspection or `/rollback`. Automatic publishing requires an authenticated GitHub CLI and one GitHub push URL for origin. Atlas prefers the starting branch when it is a known published ancestor. Otherwise it proposes a published ancestor from local Git references. Check the displayed target and earlier commits, especially when stacking changes.
 
 ### Manual controls
 
-In a clean Git checkout, select two local agents and use the full-screen chat. The first writes a one-file proposal and the second must approve it. A branch name is a lowercase slug of up to 60 characters. Choose a new name for each run.
+In a clean Git checkout, select two local agents and use the full-screen chat. The first proposes the change and its tests, and the second must approve both. A branch name is a lowercase slug of up to 60 characters. Choose a new name for each run.
 
 ```text
 /dev welcome-hint tui.ts Show a concise F1 shortcut in the empty chat view.
@@ -137,7 +137,7 @@ In a clean Git checkout, select two local agents and use the full-screen chat. T
 
 1. Inspect the proposed base and branch, review and diff. Use `/discard` to leave Git untouched.
 2. `/apply <code>` creates and checks out `feature/welcome-hint` from your current commit and saves the reviewed change. Inspect generated code before running it.
-3. `/test` runs the local Node test suite, including the edited code it imports. `/commit` records the tested file. Before committing, `/rollback` restores the reviewed file and keeps the new branch checked out.
+3. `/test` runs the local Node test suite, including the edited code it imports. `/commit` records the tested files. Before committing, `/rollback` restores the reviewed files and keeps the new branch checked out.
 4. `/push` publishes the branch to origin. `/pr` uses an authenticated GitHub CLI to open a draft against the starting branch, which must also exist on GitHub. Neither command merges changes.
 
 Use `/status` to see the current branch and working tree. Keep the session open through the workflow. Resetting chat or restarting loses the in-memory action state, while files and commits stay on disk. Manual edits or branch changes block subsequent actions. The application does not install Git, configure remotes or manage credentials.

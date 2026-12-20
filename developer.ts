@@ -57,6 +57,13 @@ async function run(cwd: string, command: string, args: string[], signal?: AbortS
   }
 }
 
+export function verifyGeneratedTests(tap: string, names: string[]) {
+  const passed = new Set(Array.from(tap.matchAll(/^ok \d+ - ([^\r\n#]+)$/gm), match => match[1]));
+  if (!names.every(name => passed.has(name))) {
+    throw new Error('A generated regression test did not run or was skipped. Commit blocked.');
+  }
+}
+
 export async function planBranch(slug: string, cwd = root) {
   if (!/^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 60) {
     throw new Error('Use a short lowercase branch name such as agent-radar.');
@@ -101,14 +108,18 @@ export async function develop(request: string, agents: Parameters<typeof improve
 async function prepare(plan: Awaited<ReturnType<typeof planBranch>>, slug: string, file: string, task: string,
   agents: Parameters<typeof improve>[2], status: Parameters<typeof improve>[3], cwd: string, signal?: AbortSignal) {
   const git = (...args: string[]) => run(cwd, 'git', args);
-  await git('ls-files', '--error-unmatch', '--', file);
-  const proposal = await improve(task, '', agents, status, cwd, signal);
+  const withTests = !file.endsWith('test.ts');
+  const files = withTests ? [file, 'test.ts'].sort() : [file];
+  const modified = files.map(name => ' M ' + name).join('\n');
+  await git('ls-files', '--error-unmatch', '--', ...files);
+  const proposal = await improve(task, '', agents, status, cwd, signal, withTests);
   let expected = proposal.result;
   let applied = false, tested = false, pushed = false, commit = '';
   async function verify() {
     if (!applied || await git('branch', '--show-current') !== plan.branch ||
         await git('rev-parse', 'HEAD') !== (commit || plan.head) ||
-        await git('status', '--porcelain') !== (commit ? '' : ' M ' + file) ||
+        await git('status', '--porcelain') !== (commit ? '' : modified) ||
+        (proposal.tests && await readFile(join(cwd, 'test.ts'), 'utf8') !== proposal.tests.result) ||
         await readFile(join(cwd, file), 'utf8') !== expected) {
       throw new Error('Branch or files changed. Inspect Git status before continuing.');
     }
@@ -154,7 +165,7 @@ async function prepare(plan: Awaited<ReturnType<typeof planBranch>>, slug: strin
   function draft(base: string, repo?: string) {
     return run(cwd, 'gh', ['pr', 'create', '--draft', ...(repo ? ['--repo', repo] : []),
       '--base', base, '--head', plan.branch, '--title', title,
-      '--body', 'Reviewed change to ' + file + '. Local tests passed.']);
+      '--body', 'Reviewed change to ' + files.join(' and ') + '. Local tests passed.']);
   }
   async function action(command: string, stop?: AbortSignal) {
     await verify();
@@ -162,18 +173,19 @@ async function prepare(plan: Awaited<ReturnType<typeof planBranch>>, slug: strin
       tested = false;
       const tap = await run(cwd, process.execPath, ['--test', '--test-reporter=tap', 'test.ts'], stop);
       if (!/^# pass [1-9]\d*$/m.test(tap)) throw new Error('No passing tests reported. Commit blocked.');
+      if (proposal.tests) verifyGeneratedTests(tap, proposal.tests.names);
       await verify();
       tested = true;
       return 'Local tests passed.';
     }
     if (command === '/rollback' && !commit) {
-      await git('restore', '--worktree', '--', file);
+      await git('restore', '--worktree', '--', ...files);
       applied = false;
-      return 'Restored ' + file + '. The branch is still checked out.';
+      return 'Restored ' + files.join(' and ') + '. The branch is still checked out.';
     }
     if (command === '/commit' && !commit) {
       if (!tested) throw new Error('Run /test before committing.');
-      await git('commit', '--only', '-m', title, '--', file);
+      await git('commit', '--only', '-m', title, '--', ...files);
       commit = await git('rev-parse', 'HEAD');
       return 'Committed ' + commit.slice(0, 8) + ' on ' + plan.branch;
     }
@@ -252,15 +264,16 @@ export async function guidedDevelopment(plan: DevelopmentPlan, options: {
   await branch.checkBase();
   const proposal = await prepare(branch, plan.slug, plan.file, plan.file + ' ' + plan.goal, agents, status, cwd, signal);
   signal.throwIfAborted();
+  const targets = proposal.tests ? proposal.file + ' and test.ts' : proposal.file;
   report(proposal.diff + '\n\nReview · ' + proposal.review);
-  if (!await approve('Apply & test', 'Create ' + proposal.branch + ', apply ' + proposal.file +
+  if (!await approve('Apply & test', 'Create ' + proposal.branch + ', apply ' + targets +
       ', run tests and commit only on success? On assertion failures, share test names, locations and operators with the author for up to three reviewed repairs. Each edit needs approval.')) {
     return 'Proposal discarded. No files changed.';
   }
   signal.throwIfAborted();
   const backup = await proposal.apply(proposal.id);
   applied(proposal);
-  report('Saved ' + proposal.file + '. Backup: ' + backup + '\nRunning local tests…');
+  report('Saved ' + targets + '. Backup: ' + backup + '\nRunning local tests…');
   signal.throwIfAborted();
   if (!await proposal.testAndRepair(approve, report, signal)) return 'Stopped before commit.';
   signal.throwIfAborted();
