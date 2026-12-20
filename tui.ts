@@ -1,7 +1,7 @@
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
 import { improve } from './improve.ts';
-import { develop, gitStatus } from './developer.ts';
+import { develop, gitStatus, guidedDevelopment, type Approval } from './developer.ts';
 import { orchestrate, type Call, type Update } from './fabric.ts';
 
 export type Member = { label: string; execute: Call; edit?: Call; connected?: () => boolean; live?: boolean; canCancel?: boolean };
@@ -190,6 +190,7 @@ export function chat(team: Member[], master: Call) {
   type DeveloperProposal = Awaited<ReturnType<typeof develop>>;
   let pending: Awaited<ReturnType<typeof improve>> | DeveloperProposal | undefined;
   let session: DeveloperProposal | undefined;
+  let approval: { stage: string; visible: boolean; decide: (ok: boolean) => void } | undefined;
   const editors = team.flatMap((member, i) => member.edit ? [{ call: member.edit, i: i + 1 }] : []).slice(0, 2);
   let cached: string[] = [], cachedWidth = 0;
   const labels = team.map(m => m.label);
@@ -210,6 +211,7 @@ export function chat(team: Member[], master: Call) {
     if (index && team[index - 1].live && ['received', 'started', 'output'].includes(phase)) row.pulse = now;
     if (phase === 'working') {
       rows[0].phase = 'waiting';
+      row.ended = undefined;
       row.started = now;
       row.name = name!;
       row.task = task!;
@@ -226,6 +228,7 @@ export function chat(team: Member[], master: Call) {
     scroll = 0;
   }
   function stopTurn() {
+    if (approval) approval.decide(false);
     if (!turn) { notice = busy ? 'Saving changes.' : 'No active turn.'; return busy; }
     notice = 'Stopping turn…';
     turn.abort();
@@ -242,24 +245,70 @@ export function chat(team: Member[], master: Call) {
       'Turn stopped. Ready for your next question.' });
     return true;
   }
+  const status: Parameters<typeof improve>[3] = phase => {
+    if (phase === 'checking') update(editors[0].i, 'completed');
+    else {
+      const author = phase === 'writing';
+      update(editors[author ? 0 : 1].i, 'working', author ? 'Author' : 'Reviewer', phase);
+    }
+    rows[0].phase = phase;
+  };
+  const approve: Approval = (stage, text) => new Promise(resolve => {
+    radar = false;
+    scroll = 0;
+    rows[0].phase = 'approval';
+    add({ author: 'Atlas · ' + stage, text });
+    approval = { stage, visible: false, decide(ok) {
+      approval = undefined;
+      rows[0].phase = 'working';
+      if (ok && stage === 'Publish PR') {
+        turn = undefined;
+        rows[0].phase = 'publishing';
+      }
+      resolve(ok);
+    } };
+  });
+  function reportDevelopment(text: string) {
+    if (rows[0].phase === 'reviewing') update(editors[1].i, 'completed');
+    add({ author: 'Developer Mode', text });
+    scroll = 0;
+  }
   async function submit(question: string) {
     turn = new AbortController();
     busy = true; scroll = 0; resetRows();
     add({ author: 'You', text: question });
     try {
-      const answer = await orchestrate(question, master, team.map(m => m.execute), update, { labels, history, signal: turn.signal });
+      const signal = turn.signal;
+      const answer = await orchestrate(question, master, team.map(m => m.execute), update, {
+        labels, history, signal,
+        onDevelopment: async plan => {
+          if (pending) throw new Error('Apply or discard the pending proposal first.');
+          const result = await guidedDevelopment(plan, {
+            agents: editors.map(editor => editor.call),
+            labels: editors.map(editor => labels[editor.i - 1]),
+            status, approve, signal,
+            applied: proposal => { session = proposal; },
+            report: reportDevelopment,
+          });
+          update(0, 'completed');
+          return result;
+        },
+      });
       lastAnswer = answer;
       history = (history + '\n' + JSON.stringify({ question, answer })).slice(-8000);
       add({ author: 'Atlas', text: answer });
     } catch (error) {
       if (stopped()) return;
-      update(0, 'error');
+      rows.forEach((row, i) => {
+        if (row.started !== undefined && row.ended === undefined) update(i, 'error');
+      });
       add({ author: 'Error', text: error instanceof Error ? error.message : 'Request failed.', error: true });
     } finally { turn = undefined; busy = false; }
   }
   function preview() {
     if (!pending) throw new Error('No pending proposal.');
-    if ('branch' in pending) add({ author: 'Developer Mode', text: pending.base + ' -> ' + pending.branch });
+    if ('branch' in pending) add({ author: 'Developer Mode', text: pending.base + ' -> ' + pending.branch +
+      '\n/test may share failing test names, locations and operators with the author for up to three reviewed repairs.' });
     add({ author: 'Change · ' + pending.file, text: pending.diff });
     add({ author: 'Atlas · TypeScript OK', text: pending.review +
       '\nReview changes with ↑↓. /apply ' + pending.id + ' to save · /discard to reject.' });
@@ -276,7 +325,14 @@ export function chat(team: Member[], master: Call) {
         add({ author: 'Developer Mode', text: await gitStatus() });
       } else if (['/test', '/commit', '/push', '/pr', '/rollback'].includes(line)) {
         if (!session) throw new Error('Apply a /dev proposal first.');
-        if (line === '/test') turn = new AbortController();
+        if (line === '/test') {
+          resetRows();
+          update(0, 'planning');
+          turn = new AbortController();
+          const passed = await session.testAndRepair(approve, reportDevelopment, turn.signal);
+          update(0, passed ? 'completed' : 'stopped');
+          return;
+        }
         const result = await session.action(line, turn?.signal);
         if (line === '/rollback') session = undefined;
         add({ author: 'Developer Mode', text: result });
@@ -302,14 +358,6 @@ export function chat(team: Member[], master: Call) {
         update(0, 'planning');
         turn = new AbortController();
         const agents = editors.map(editor => editor.call);
-        const status: Parameters<typeof improve>[3] = phase => {
-          rows[0].phase = phase;
-          if (phase === 'checking') update(editors[0].i, 'completed');
-          else {
-            const author = phase === 'writing';
-            update(editors[author ? 0 : 1].i, 'working', author ? 'Author' : 'Reviewer', phase);
-          }
-        };
         pending = command === '/dev'
           ? await develop(line.slice(4).trim(), agents, status, undefined, turn.signal)
           : await improve(line.slice(8), lastAnswer, agents, status, undefined, turn.signal);
@@ -403,6 +451,12 @@ export function chat(team: Member[], master: Call) {
     visible.forEach((line, i) => lines.push((i ? '    ' : mint('  ❯ ')) + line.replace('▌', mint('▌'))));
     const hint = manual ? 'Enter /end on its own line to send' : scroll ? '↑ ' + scroll + ' lines above latest · End to return' :
       '↑↓ Scroll   ↵ Send   /improve   /reset';
+    if (approval) {
+      approval.visible = scroll === 0;
+      lines.push(gold('  Approval · ' + approval.stage + '   ↑↓ Review'),
+        mint(scroll ? '  End to return' : '  F8 Approve') + red('    Esc Decline'));
+      return lines;
+    }
     lines.push(notice ? gold('  ' + notice) : dim('  ' + hint),
       '  ' + mint('F1') + ' Help  ' + (width >= 60 ? mint('F2') + ' Team  ' : '') + mint('F3') + (details ? ' Chat  ' : ' Details  ') +
       gold('F5') + ' Stop  ' + (width >= (details ? 47 : 50) ? mint('F6') + ' Radar  ' : '') + mint('F10') + ' Exit');
@@ -412,6 +466,18 @@ export function chat(team: Member[], master: Call) {
     notice = '';
     if (key.name === 'paste-start') { paste = true; return; }
     if (key.name === 'paste-end') { paste = false; return; }
+    if (approval) {
+      if (paste) return;
+      if (key.name === 'escape') approval.decide(false);
+      else if (key.name === 'f8' && approval.visible && !scroll) approval.decide(true);
+      else if (key.name === 'f5') stopTurn();
+      else if (key.name === 'up') scroll++;
+      else if (key.name === 'down') scroll = Math.max(0, scroll - 1);
+      else if (key.name === 'pageup') scroll += page;
+      else if (key.name === 'pagedown') scroll = Math.max(0, scroll - page);
+      else if (key.name === 'end') scroll = 0;
+      return;
+    }
     const enter = key.name === 'return' || key.name === 'enter';
     if (!paste && (key.name === 'f5' || key.name === 'escape')) { stopTurn(); return; }
     if (!paste && key.name === 'f10') {
@@ -427,6 +493,7 @@ export function chat(team: Member[], master: Call) {
         'F2 · team    F3 or Tab · details    F5 or /stop · stop turn    F6 Radar    F10 or /exit · exit',
         '/team · workers    /reset · clear chat    /paste · multiline input',
         '/improve tui.ts <goal> · share source with local agents and the last answer with the author.',
+        'Ask for an AgentFabric change in chat. F8 approves the current step, Esc declines.',
         '/dev <slug> <file.ts> <goal> · propose a change on a branch',
         '/diff · review    /apply <code> · save    /discard · reject',
         '/status · Git status    After /apply: /test · /commit · /push · /pr · /rollback',
