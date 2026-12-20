@@ -30,6 +30,22 @@ might look stalled. Compare their findings and recommend one design.
 
 Press **F3** to read assignments and individual replies while Atlas works. The chat shows elapsed time and completed assignments. A LAN heartbeat indicates that the worker is responsive. It cannot measure model progress.
 
+## Use AgentFabric in another repository
+
+From the AgentFabric checkout on macOS or Linux, run `npm run setup` once. This links `~/.local/bin/agentfabric` to the checkout without overwriting another command. Keep the checkout in place on a branch containing the launcher. If necessary, add `~/.local/bin` to your PATH.
+
+Open a terminal in the project or subdirectory you want to work on and run
+
+```sh
+agentfabric
+```
+
+Choose two local agents and ask for a change in chat. Use `/project` to check the scope and test command, or `agentfabric --project` to inspect them offline. Chat works outside Git. Guided edits require a clean Git repository and eligible tracked source files under the launch directory. Paths are relative to the Git root. Hidden paths, symlinks and files over 128,000 bytes are excluded from editing.
+
+Atlas receives up to 400 candidate paths during planning. Use only projects whose filenames can be shared with the planner. **F8** approves sharing selected contents, then applying the reviewed diff and running tests on a new branch. **Esc** declines the current step. Each change covers one implementation file and one existing or new test file. Publishing to GitHub requires separate approval.
+
+AgentFabric looks for a test command from the current directory up to the Git root. It recognizes Node package scripts, Cargo, Go, Maven, Gradle and pytest, with fallbacks for JavaScript and Python. To specify your own executable and arguments in the launch directory, use e.g. `agentfabric --test-command python3 -m unittest`. Shell pipelines are unsupported. Install the project's dependencies first. Only approve tests in trusted projects. They run locally with your permissions and may cover the entire repository. Success depends on the command's exit code, so check that it discovers the proposed tests.
+
 ## How a turn works
 
 ```mermaid
@@ -87,7 +103,7 @@ To skip the test request, use `npm run worker`. On a machine with multiple netwo
 
 Discovery replies are unauthenticated. Each worker node accepts one controller session and disconnects after 30 minutes of inactivity. Current workers send a heartbeat every three seconds during a task. The UI warns after ten seconds of silence.
 
-## Assisted code changes
+## Assisted code changes in AgentFabric
 
 Install development dependencies with `npm ci`. In full-screen chat, select local Codex first and local Claude second. Try a small change before a larger feature.
 
@@ -108,6 +124,8 @@ LAN and SSH workers do not participate in this flow. Local CLIs may transmit the
 ## Developer mode
 
 ### Ask Atlas in chat
+
+The following examples cover the AgentFabric checkout itself, which uses its own TypeScript checks and test suite.
 
 Start from a clean Git checkout with development dependencies installed and select two local agents. In full-screen chat, ask for a change in your own language.
 

@@ -1,3 +1,6 @@
+import { openProject } from './project.ts';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { chat, selectTeam, pairingPrompt, type Member } from './tui.ts';
 import { readPrompt } from './prompt.ts';
 import { cursorTo, moveCursor, clearScreenDown } from 'node:readline';
@@ -8,7 +11,10 @@ import { discover, type NodeInfo } from './discovery.ts';
 import { agent, collaborate, run, probe, workerTimeout } from './agent.ts';
 import { orchestrate, selection, targets, type Phase } from './fabric.ts';
 
-const [goal, spec = 'codex', host, extra] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const override = args[0] === '--test-command' ? args.slice(1) : [];
+const [goal, spec = 'codex', host, extra] = override.length ? [] : args;
+const self = process.cwd() === resolve(fileURLToPath(new URL('.', import.meta.url)));
 const out = process.stderr;
 
 function dashboard(labels: string[]) {
@@ -144,7 +150,10 @@ async function interactive(visual: boolean) {
           connected: connection.connected, live: connection.live, canCancel: connection.canCancel });
       }
     }
-    if (!terminal) return await chat(team, (prompt, _, signal) => agent('codex', prompt, undefined, signal));
+    if (!terminal) {
+      const project = self ? undefined : await openProject(process.cwd(), override);
+      return await chat(team, (prompt, _, signal) => agent('codex', prompt, undefined, signal), project);
+    }
     const summary = 'Team · ' + team.map(m => m.label).join(', ');
     console.error(summary + '\n/team · /paste · /reset · /exit');
     let history = '';
@@ -166,8 +175,18 @@ async function interactive(visual: boolean) {
 }
 
 try {
-  if (extra !== undefined) throw new Error('Usage: npm start -- "goal" [codex,claude,codex@lab]');
-  if (goal === undefined || goal === '--plain') {
+  if (goal === '--test-command') throw new Error('Specify a test executable and optional arguments.');
+  if (goal === '--help' || goal === '-h') {
+    console.log('agentfabric   Interactive chat in the current folder\n' +
+      'agentfabric --project   Show project and test command offline\n' +
+      'agentfabric --test-command <program> [args]   Use this test command in interactive mode\n' +
+      'agentfabric --plain   Plain chat only\nagentfabric "goal" [codex,claude]   Single chat turn');
+  } else if (goal === '--project') {
+    const project = await openProject(process.cwd());
+    console.log(JSON.stringify({ directory: project.cwd, root: project.root, files: project.files.length,
+      tests: self ? ['node', '--test', 'test.ts'] : project.runner, testDir: project.testDir }, null, 2));
+  } else if (extra !== undefined) throw new Error('Usage: agentfabric "goal" [codex,claude,codex@lab]');
+  else if (goal === undefined || goal === '--plain') {
     await interactive(!goal && !!process.stdin.isTTY && !!out.isTTY && process.env.TERM !== 'dumb');
   } else await ask(goal, localTeam(spec, host));
 } catch (error) {

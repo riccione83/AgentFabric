@@ -602,3 +602,96 @@ test('Retry repeats N01 network failures exactly once without repeating successf
   assert.equal(failures, 2);
   assert.equal(siblings, 1);
 });
+
+test('a nested project uses its own sources, tests, branch and runner', async () => {
+  const { openProject, projectSource } = await import('./project.ts');
+  const { guidedDevelopment } = await import('./developer.ts');
+  const { mkdir, writeFile, symlink, readFile, realpath } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  await withProject(async (dir, git) => {
+    const cwd = join(dir, 'nested app');
+    await mkdir(cwd);
+    await writeFile(join(cwd, 'math.mjs'), 'export const sum = (a,b) => a-b;\n');
+    await writeFile(join(cwd, '.env.js'), 'PRIVATE');
+    await writeFile(join(cwd, 'package.json'), '{"scripts":{"test":"node --test"}}');
+    if (process.platform !== 'win32') await symlink('../prompt.ts', join(cwd, 'link.js'));
+    await git('add', '.');
+    await git('commit', '-m', 'Nested fixture');
+    const project = await openProject(cwd);
+    assert.deepEqual(project.files, ['nested app/math.mjs']);
+    assert.deepEqual(project.runner, ['npm', 'test']);
+    assert.equal(project.testDir, await realpath(cwd));
+    await assert.rejects(projectSource(project, '../prompt.ts'));
+    await assert.rejects(projectSource(project, 'nested app/link.js'));
+    const file = project.files[0];
+    const goal = 'fix sum';
+    const result = await guidedDevelopment({ file, goal, slug: 'fix-sum' }, {
+      project, labels: ['codex','claude'], signal: new AbortController().signal,
+      agents: [async prompt => {
+        assert.doesNotMatch(prompt, /PRIVATE/);
+        return JSON.stringify({ edits: [{ before: 'a-b', after: 'a+b' }],
+          tests: "import test from 'node:test'; import assert from 'node:assert/strict'; import {sum} from './math.mjs'; test('sum', () => assert.equal(sum(3, 2), 5));" });
+      }, async prompt => {
+        assert.match(prompt, /math.test.mjs/);
+        return '{"approved":true,"reason":"OK"}';
+      }],
+      status: () => {}, report: () => {}, applied: () => {},
+      approve: async (stage, text) => {
+        if (stage === 'Apply & test') assert.ok(text.includes(project.testDir));
+        return stage !== 'Publish PR';
+      },
+    });
+    assert.match(result, /Kept locally/);
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'nested app/math.mjs\nnested app/math.test.mjs');
+    assert.match(await readFile(join(cwd, 'math.mjs'), 'utf8'), /a\+b/);
+    const next = await openProject(cwd, ['node', '--test']);
+    assert.deepEqual(next.runner, ['node', '--test']);
+    assert.ok(next.files.includes('nested app/math.test.mjs'));
+    const src = join(cwd, 'src');
+    await mkdir(src);
+    await writeFile(join(src, 'latest.js'), 'export default 1;');
+    await git('add', '.');
+    const nested = await openProject(src);
+    assert.deepEqual(nested.files, ['nested app/src/latest.js']);
+    assert.deepEqual(nested.runner, ['npm', 'test']);
+    assert.equal(nested.testDir, project.testDir);
+  });
+});
+
+test('Python project repairs only its implementation and rolls back both files', async () => {
+  const { openProject } = await import('./project.ts');
+  const { develop } = await import('./developer.ts');
+  const { mkdir, writeFile, readFile } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  await withProject(async (dir, git) => {
+    const cwd = join(dir, 'py');
+    await mkdir(cwd);
+    await writeFile(join(cwd, 'calc.py'), 'def add(a,b): return a-b\n');
+    const suite = 'from calc import add\n';
+    await writeFile(join(cwd, 'test_calc.py'), suite);
+    await git('add', '.');
+    await git('commit', '-m', 'Python fixture');
+    assert.deepEqual((await openProject(cwd)).runner, ['python3', '-m', 'pytest']);
+    // Use a portable mock runner here, without requiring Python on the test host.
+    const runner = [process.execPath, '-e', `const fs=require('node:fs');
+      if (!fs.readFileSync('calc.py','utf8').includes('a+b')) {
+        console.error('AssertionError PRIVATE');process.exitCode=1;
+      }`];
+    const project = await openProject(cwd, runner);
+    let calls = 0;
+    const proposal = await develop('addition py/calc.py correct addition', [
+      async prompt => {
+        assert.doesNotMatch(prompt, /PRIVATE/);
+        if (++calls === 1) return JSON.stringify({ edits: [{before:'a-b',after:'a*b'}], tests:'assert add(2,3) == 5' });
+        assert.match(prompt, /assertion failure/);
+        return JSON.stringify([{before:'a*b',after:'a+b'}]);
+      }, async () => '{"approved":true,"reason":"ok"}',
+    ], () => {}, dir, undefined, project);
+    await proposal.apply(proposal.id);
+    assert.equal(await proposal.testAndRepair(async () => true, () => {}, new AbortController().signal), true);
+    assert.equal(calls, 2);
+    assert.equal(await readFile(join(cwd, 'test_calc.py'), 'utf8'), suite + '\nassert add(2,3) == 5\n');
+    await proposal.action('/rollback');
+    assert.equal(await git('status', '--porcelain'), '');
+  });
+});
