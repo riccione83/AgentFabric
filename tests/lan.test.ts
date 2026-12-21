@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { announce, discover } from './discovery.ts';
-import { pair, serve } from './lan.ts';
+import { announce, discover } from '../src/discovery.ts';
+import { pair, serve } from '../src/lan.ts';
 
 const ip = '127.0.0.1';
 
@@ -38,7 +38,7 @@ test('expire single-use pairing keys and fall back to manual entry', async () =>
   const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { pathToFileURL } = await import('node:url');
-  const { takeSession } = await import('./lan.ts');
+  const { takeSession } = await import('../src/lan.ts');
   const dir = pathToFileURL(await mkdtemp(tmpdir() + '/af-pair-') + '/');
   const file = new URL(ip, dir);
   try {
@@ -113,4 +113,47 @@ test('acknowledge remote cancellation and reuse the slot', async () => {
     } finally { session.close(); }
     await node.closed;
   } finally { node.close(); }
+});
+
+test('remote endpoints require explicit unicast IPv4 and valid port and password', async () => {
+  const { endpoint, validPassword, pairRemote } = await import('../src/lan.ts');
+  assert.deepEqual(endpoint('192.0.2.8'), { ip: '192.0.2.8', port: 7483 });
+  assert.deepEqual(endpoint('100.64.1.1:443'), { ip: '100.64.1.1', port: 443 });
+  for (const bad of ['0.0.0.0', '224.0.0.1', '169.254.169.254', 'localhost', '1.2.3.4:0',
+    '1.2.3.4:65536', '1.2.3.4:80:X', '1.2.3.4:', '1.2.3.4:1e2']) assert.throws(() => endpoint(bad));
+  for (const bad of ['short', ' '.repeat(20), 'x'.repeat(129), 'x'.repeat(20) + '\n']) assert.equal(validPassword(bad), false);
+  await assert.rejects(pairRemote(ip, 'short'), /password/);
+});
+
+test('remote pairing rejects wrong passwords and authenticates independent multi-slot workers', async () => {
+  const { serveRemote, pairRemote } = await import('../src/lan.ts');
+  const { randomBytes } = await import('node:crypto');
+  const password = () => randomBytes(24).toString('base64url');
+  const a = password(), b = password();
+  const first = await serveRemote(ip, 2, a, async (task, feedback) => { feedback?.('started'); return task; }, 0);
+  try {
+    const address = ip + ':' + await first.ready;
+    await assert.rejects(pairRemote(address, b), /Pairing/);
+    const one = await pairRemote(address, a);
+    try {
+      assert.equal(one.slots, 2);
+      assert.equal(one.largeTasks, true);
+      const payload = JSON.stringify({ path: 'car.py', text: 'print(1)\n'.repeat(1200) });
+      assert.equal(await one.worker(0)(payload), payload);
+      assert.equal(one.canCancel, true);
+      const second = await serveRemote(ip, 1, b, async task => task, 0);
+      try {
+        const two = await pairRemote(ip + ':' + await second.ready, b);
+        try {
+          assert.equal(two.slots, 1);
+          const events: string[] = [];
+          assert.deepEqual(await Promise.all([one.worker(0)('first', e => events.push(e)),
+            one.worker(1)('second'), two.worker(0)('third')]), ['first', 'second', 'third']);
+          assert.deepEqual(events, ['received', 'started']);
+        } finally { two.close(); }
+        await second.closed;
+      } finally { second.close(); }
+    } finally { one.close(); }
+    await first.closed;
+  } finally { first.close(); }
 });

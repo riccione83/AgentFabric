@@ -1,13 +1,17 @@
 {
   "name": "agentfabric-local",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "engines": { "node": ">=22.21" },
   "scripts": {
-    "start": "node master.ts",
-    "worker": "node worker.ts --serve",
-    "test": "node --test test.ts",
-    "check": "tsc --noEmit --strict --target es2023 --module nodenext --allowImportingTsExtensions *.ts"
+    "start": "node src/master.ts",
+    "remote": "node src/worker.ts --remote",
+    "worker": "node src/worker.ts --serve",
+    "test": "node --test tests/test.ts",
+    "test:lan": "node --test tests/lan.test.ts",
+    "check": "tsc --noEmit",
+    "setup": "node scripts/setup.mjs"
   },
   "devDependencies": {
     "@types/node": "22.19.1",

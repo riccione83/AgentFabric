@@ -1,10 +1,12 @@
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
+import { endpoint, validPassword } from './lan.ts';
+import { batchSize, inspectSources, openProject, rankedPaths, type Project } from './project.ts';
 import { improve } from './improve.ts';
-import { develop, gitStatus } from './developer.ts';
-import { orchestrate, type Call, type Update } from './fabric.ts';
+import { develop, gitStatus, guidedDevelopment, type Approval } from './developer.ts';
+import { localGreeting, orchestrate, type Call, type Update } from './fabric.ts';
 
-export type Member = { label: string; execute: Call; edit?: Call; connected?: () => boolean; live?: boolean; canCancel?: boolean };
+export type Member = { largeTasks?: boolean; label: string; execute: Call; edit?: Call; connected?: () => boolean; live?: boolean; canCancel?: boolean };
 type Message = { author: string; text: string; detail?: boolean; error?: boolean };
 type Row = { name: string; phase: string; task: string; started?: number; ended?: number; pulse?: number };
 const input = process.stdin;
@@ -108,16 +110,14 @@ export function selectAll(selected: number[], size: number) {
   return selected.length === size ? [] : Array.from({ length: size }, (_, i) => i);
 }
 
-export function selectTeam(labels: string[]) {
-  let focus = 0, selected: number[] = [];
-  let hint = '';
-  return screen<number[] | 'scan' | 'exit'>((width, height) => {
+export function selectTeam(labels: string[], selected: number[] = [], hint = '', focus = 0) {
+  return screen<number[] | 'scan' | 'exit' | { add: number[] }>((width, height) => {
     const count = height - 10;
     const first = Math.max(0, focus - count + 1);
     const rows = header('Team', width);
     const nodes = new Set(labels.filter(s => !s.endsWith('@localhost')).map(s => s.split('@')[1].split(' ')[0]));
     rows.push('', '  Choose workers for Atlas',
-      dim('  ' + (nodes.size ? nodes.size + ' LAN nodes found' : 'No LAN nodes') + '   ·   ' + labels.length + ' slots available'), '');
+      dim('  ' + (nodes.size ? nodes.size + ' network nodes' : 'No network nodes') + '   ·   ' + labels.length + ' slots available'), '');
     labels.slice(first, first + count).forEach((label, i) => {
       const index = first + i;
       const [provider, host] = label.split('@');
@@ -125,7 +125,7 @@ export function selectTeam(labels: string[]) {
       const active = focus === index;
       rows.push((active ? mint('  ❯ ') : '    ') + (order >= 0 ? mint('[' + (order + 1) + '] ') : dim('[ ] ')) +
         (active ? mint(provider.padEnd(9)) : provider.padEnd(9)) +
-        (host === 'localhost' ? 'This machine' : host).padEnd(21) + dim(host === 'localhost' ? 'local' : 'LAN'));
+        (host === 'localhost' ? 'This machine' : host).padEnd(21) + dim(host === 'localhost' ? 'local' : host.includes(':') ? 'remote' : 'LAN'));
     });
     if (labels.length < count - 2) {
       rows.push('', dim('  ' + '─'.repeat(Math.min(48, width - 4))),
@@ -133,11 +133,12 @@ export function selectTeam(labels: string[]) {
     }
     while (rows.length < height - 4) rows.push('');
     rows.push('  ' + mint(selected.length + '/4 selected') + '    ' + gold(hint), dim('─'.repeat(width)),
-      '  ↑ ↓  Move    Space  Toggle    ↵  Chat', dim('  ' + (labels.length <= 4 ? 'A  All    ' : '') + 'F4  Scan    F10  Exit'));
+      '  ↑ ↓  Move    Space  Toggle    ↵  Chat / solo', dim('  ' + (labels.length <= 4 ? 'A  All    ' : '') + 'F3 Add remote   F4 Scan   F10 Exit'));
     return rows;
   }, (key, _, finish) => {
     hint = '';
     if (key.name === 'escape' || key.name === 'f10') return finish('exit');
+    if (key.name === 'f3') return finish({ add: selected });
     if (key.name === 'r' || key.name === 'f4') return finish('scan');
     if (key.name === 'up') focus = (focus + labels.length - 1) % labels.length;
     if (key.name === 'down') focus = (focus + 1) % labels.length;
@@ -147,10 +148,44 @@ export function selectTeam(labels: string[]) {
       if (next === selected) hint = 'Up to four slots';
       selected = next;
     }
+    if (key.name === 'return') return finish(selected);
+  });
+}
+
+export function remotePrompt(bind?: string) {
+  if (!input.isTTY || !output.isTTY) throw new Error('Use an interactive terminal for remote pairing.');
+  let address = bind ?? '', password = '', secret = false, hint = '';
+  return screen<{ address: string; password: string } | undefined>(width => [
+    ...header(bind ? 'Remote worker' : 'Add remote', width), '',
+    bind ? '  Local IPv4 to listen on · edit if needed' : '  Worker IPv4 or IPv4:port · default 7483',
+    '  ' + address + (secret ? '' : mint('▌')), '',
+    secret ? '  Shared password · 16–128 characters' : '  Use a trusted, reachable address.',
+    secret ? '  ' + '•'.repeat(Math.min(password.length, width - 4)) + mint('▌') : '',
+    '', gold('  ' + hint), '', dim('  Enter  Continue    Esc  Cancel'),
+  ], (key, text, finish) => {
+    hint = '';
+    if (key.name === 'escape') return finish(undefined);
     if (key.name === 'return') {
-      if (selected.length) return finish(selected);
-      hint = 'Press Space to select';
+      if (!secret) {
+        try {
+          const { ip, port } = endpoint(address);
+          address = ip + ':' + port;
+          secret = true;
+        } catch { hint = 'Enter IPv4 or IPv4:port.'; }
+      } else if (validPassword(password)) return finish({ address, password });
+      else hint = 'Use 16–128 characters.';
+      return;
     }
+    if (key.name === 'backspace' || (key.ctrl && key.name === 'u')) {
+      const erase = (value: string) => key.ctrl ? '' : [...value].slice(0, -1).join('');
+      if (secret) password = erase(password);
+      else address = erase(address);
+      return;
+    }
+    if (!text || /[\x00-\x1f\x7f]/.test(text)) return;
+    if (!secret && /^[0-9.:]+$/.test(text)) address = (address + text).slice(0, 22);
+    else if (!secret) hint = 'Only IPv4 and port numbers.';
+    if (secret) password = (password + text).slice(0, 129);
   });
 }
 
@@ -179,25 +214,38 @@ export function activity(row: Row, now: number) {
   return phase + elapsed + signal;
 }
 
-export function chat(team: Member[], master: Call) {
+export function chat(team: Member[], master: Call, project?: Project, model = 'Codex@localhost') {
   let messages: Message[] = [], history = '', draft = '', notice = '';
   let cursor = 0, scroll = 0, page = 5, synthesis = 0;
   let busy = false, details = false, paste = false, manual = false;
   let rows: Row[] = [];
   let radar = false;
   let lastAnswer = '';
+  const inspected = new Set<string>();
   let turn: AbortController | undefined;
   type DeveloperProposal = Awaited<ReturnType<typeof develop>>;
   let pending: Awaited<ReturnType<typeof improve>> | DeveloperProposal | undefined;
   let session: DeveloperProposal | undefined;
+  let approval: { stage: string; visible: boolean; decide: (ok: boolean) => void } | undefined;
   const editors = team.flatMap((member, i) => member.edit ? [{ call: member.edit, i: i + 1 }] : []).slice(0, 2);
   let cached: string[] = [], cachedWidth = 0;
   const labels = team.map(m => m.label);
+  async function refreshProject() {
+    if (project) {
+      const current = await openProject(project.cwd, project.override);
+      if (current.root !== project.root) throw new Error('Repository changed. Restart AgentFabric.');
+      project = current;
+    }
+  }
+  const projectInfo = () => project ? [project.cwd, project.readable.length + ' inspection candidates · ' + project.files.length + ' tracked edit candidates',
+    project.runner.length ? 'Tests · ' + JSON.stringify(project.runner) + ' in ' + project.testDir :
+    'No test runner detected. Use --test-command for development.'].join('\n') : process.cwd();
   function resetRows() {
     synthesis = 0;
     rows = ['Atlas', ...labels.map((_, i) => 'Slot ' + (i + 1))].map(name => ({ name, phase: 'ready', task: '' }));
   }
   resetRows();
+  if (project) add({ author: 'Project', text: projectInfo() });
   function add(message: Message) {
     messages.push(message);
     if (messages.length > 100) messages.shift();
@@ -210,6 +258,10 @@ export function chat(team: Member[], master: Call) {
     if (index && team[index - 1].live && ['received', 'started', 'output'].includes(phase)) row.pulse = now;
     if (phase === 'working') {
       rows[0].phase = 'waiting';
+      if (row.started === undefined) {
+        add({ author: 'Atlas', text: 'Delegating to ' + name + ' (' + labels[index - 1] + ')…' });
+      }
+      row.ended = undefined;
       row.started = now;
       row.name = name!;
       row.task = task!;
@@ -218,7 +270,7 @@ export function chat(team: Member[], master: Call) {
     if (index === 0 && phase === 'planning') row.started = now;
     if (phase === 'completed' || phase === 'error' || phase === 'stopped') row.ended = now;
     if (answer) add({ author: row.name + ' → Atlas', text: answer, detail: true });
-    row.phase = phase === 'working' && team[index - 1].connected ? 'sent' : phase;
+    row.phase = phase === 'planning' ? 'thinking' : phase === 'working' && team[index - 1].connected ? 'sent' : phase;
     if (phase === 'started') row.phase = 'running';
   };
   function showTeam() {
@@ -226,6 +278,7 @@ export function chat(team: Member[], master: Call) {
     scroll = 0;
   }
   function stopTurn() {
+    if (approval) approval.decide(false);
     if (!turn) { notice = busy ? 'Saving changes.' : 'No active turn.'; return busy; }
     notice = 'Stopping turn…';
     turn.abort();
@@ -242,26 +295,113 @@ export function chat(team: Member[], master: Call) {
       'Turn stopped. Ready for your next question.' });
     return true;
   }
+  const status: Parameters<typeof improve>[3] = phase => {
+    if (phase === 'checking') update(editors[0].i, 'completed');
+    else {
+      const author = phase === 'writing';
+      update(editors[author ? 0 : 1].i, 'working', author ? 'Author' : 'Reviewer', phase);
+    }
+    rows[0].phase = phase;
+  };
+  const approve: Approval = (stage, text) => new Promise(resolve => {
+    radar = false;
+    scroll = 0;
+    rows[0].phase = 'approval';
+    add({ author: 'Atlas · ' + stage, text });
+    approval = { stage, visible: false, decide(ok) {
+      approval = undefined;
+      rows[0].phase = 'working';
+      if (ok && stage === 'Publish PR') {
+        turn = undefined;
+        rows[0].phase = 'publishing';
+      }
+      resolve(ok);
+    } };
+  });
+  function reportDevelopment(text: string) {
+    if (rows[0].phase === 'reviewing') update(editors[1].i, 'completed');
+    add({ author: 'Developer Mode', text });
+    scroll = 0;
+  }
   async function submit(question: string) {
     turn = new AbortController();
     busy = true; scroll = 0; resetRows();
     add({ author: 'You', text: question });
+    let reply: Message | undefined;
+    function preview(text: string) {
+      if (!text || turn?.signal.aborted) return;
+      rows[0].phase = 'replying';
+      if (!reply) {
+        reply = { author: 'Atlas', text };
+        add(reply);
+      }
+      reply.text = text;
+      cachedWidth = 0;
+    }
     try {
-      const answer = await orchestrate(question, master, team.map(m => m.execute), update, { labels, history, signal: turn.signal });
+      const signal = turn.signal;
+      const greeting = localGreeting(question);
+      if (!greeting) await refreshProject();
+      const active = greeting ? undefined : project;
+      const answer = await orchestrate(question, master, team.map(m => m.execute), update, {
+        labels, history, signal, preview,
+        projectFiles: active && rankedPaths(active.files, question, inspected).slice(0, 400),
+        readableCount: active?.readable.length,
+        mentionedFiles: active?.readable.filter(path => question.includes(path.split('/').at(-1)!)).slice(0, batchSize),
+        largeTasks: team.map(member => !!member.edit || !!member.largeTasks),
+        approveWorkers: detail => approve('Share source', 'Send these files to the listed workers for analysis?\n' + detail),
+        onInspect: active && (async requested => {
+          if (!active.readable.length) throw new Error('No eligible source files in this directory. Check the folder and Git ignore rules.');
+          const paths = requested.length ? requested : rankedPaths(active.readable, question, inspected).slice(0, batchSize);
+          if (paths.some(path => !active.readable.includes(path))) throw new Error('File outside inspection scope.');
+          const tracked = new Set(active.files);
+          const list = paths.map(path => path + (tracked.has(path) ? '' : ' (read only)')).join('\n');
+          if (!await approve('Read source', 'Send ' + paths.length + ' of ' + active.readable.length +
+            ' candidates to Atlas (local Codex) for analysis? Large files may be excerpted.\n' + list)) return;
+          signal.throwIfAborted();
+          rows[0].phase = 'reading';
+          const inspection = await inspectSources(active, paths, signal);
+          if (!inspection.files.length) throw new Error('No readable files in this batch. Check file sizes and permissions.');
+          for (const file of inspection.files) inspected.add(file.path);
+          const excerpts = inspection.files.filter(file => file.excerpt).map(file => file.path);
+          add({ author: 'Atlas · Source', text: inspection.files.length + '/' + active.readable.length + ' files this turn' +
+            (excerpts.length ? '\nExcerpts · ' + excerpts.join(', ') : '') +
+            (inspection.skipped.length ? '\nSkipped · ' + inspection.skipped.join(', ') : '') });
+          return inspection;
+        }),
+        onDevelopment: async plan => {
+          if (pending) throw new Error('Apply or discard the pending proposal first.');
+          const result = await guidedDevelopment(plan, {
+            agents: editors.map(editor => editor.call),
+            labels: editors.map(editor => labels[editor.i - 1]),
+            status, approve, signal, project: active,
+            applied: proposal => { session = proposal; },
+            report: reportDevelopment,
+          });
+          update(0, 'completed');
+          return result;
+        },
+      });
       lastAnswer = answer;
       history = (history + '\n' + JSON.stringify({ question, answer })).slice(-8000);
-      add({ author: 'Atlas', text: answer });
+      if (reply) { reply.text = answer; cachedWidth = 0; }
+      else add({ author: 'Atlas', text: answer });
     } catch (error) {
+      if (reply) { reply.author = 'Atlas · incomplete'; cachedWidth = 0; }
       if (stopped()) return;
-      update(0, 'error');
+      rows.forEach((row, i) => {
+        if (row.started !== undefined && row.ended === undefined) update(i, 'error');
+      });
       add({ author: 'Error', text: error instanceof Error ? error.message : 'Request failed.', error: true });
     } finally { turn = undefined; busy = false; }
   }
   function preview() {
     if (!pending) throw new Error('No pending proposal.');
-    if ('branch' in pending) add({ author: 'Developer Mode', text: pending.base + ' -> ' + pending.branch });
-    add({ author: 'Change · ' + pending.file, text: pending.diff });
-    add({ author: 'Atlas · TypeScript OK', text: pending.review +
+    if ('branch' in pending) add({ author: 'Developer Mode', text: pending.base + ' -> ' + pending.branch +
+      '\n/test may share failing test names, locations and operators with the author for up to three reviewed repairs.' });
+    add({ author: 'Change · ' + pending.file + ('testFile' in pending && pending.testFile ? ' + ' + pending.testFile : ''), text: pending.diff });
+    if (project && 'branch' in pending) add({ author: 'Tests', text: projectInfo() });
+    add({ author: project ? 'Atlas · Review' : 'Atlas · TypeScript OK', text: pending.review +
       '\nReview changes with ↑↓. /apply ' + pending.id + ' to save · /discard to reject.' });
   }
   async function codeCommand(line: string) {
@@ -273,10 +413,17 @@ export function chat(team: Member[], master: Call) {
         throw new Error(command + ' takes no arguments.');
       }
       if (line === '/status') {
-        add({ author: 'Developer Mode', text: await gitStatus() });
+        add({ author: 'Developer Mode', text: await gitStatus(project?.cwd) });
       } else if (['/test', '/commit', '/push', '/pr', '/rollback'].includes(line)) {
         if (!session) throw new Error('Apply a /dev proposal first.');
-        if (line === '/test') turn = new AbortController();
+        if (line === '/test') {
+          resetRows();
+          update(0, 'planning');
+          turn = new AbortController();
+          const passed = await session.testAndRepair(approve, reportDevelopment, turn.signal);
+          update(0, passed ? 'completed' : 'stopped');
+          return;
+        }
         const result = await session.action(line, turn?.signal);
         if (line === '/rollback') session = undefined;
         add({ author: 'Developer Mode', text: result });
@@ -296,23 +443,20 @@ export function chat(team: Member[], master: Call) {
         }
         pending = undefined;
       } else {
+        await refreshProject();
         if (pending) throw new Error('Apply the pending proposal first or use /discard.');
         resetRows();
         add({ author: 'You', text: line });
         update(0, 'planning');
         turn = new AbortController();
         const agents = editors.map(editor => editor.call);
-        const status: Parameters<typeof improve>[3] = phase => {
-          rows[0].phase = phase;
-          if (phase === 'checking') update(editors[0].i, 'completed');
-          else {
-            const author = phase === 'writing';
-            update(editors[author ? 0 : 1].i, 'working', author ? 'Author' : 'Reviewer', phase);
-          }
-        };
-        pending = command === '/dev'
-          ? await develop(line.slice(4).trim(), agents, status, undefined, turn.signal)
-          : await improve(line.slice(8), lastAnswer, agents, status, undefined, turn.signal);
+        if (command === '/dev') {
+          pending = await develop(line.slice(4).trim(), agents, status, undefined, turn.signal, project);
+        } else if (project) {
+          const [file, ...goal] = line.slice(8).trim().split(/\s+/);
+          if (!goal.length) throw new Error('Usage: /improve <file> <goal>');
+          pending = await improve(goal.join(' '), '', agents, status, project.root, turn.signal, false, { project, file });
+        } else pending = await improve(line.slice(8), lastAnswer, agents, status, undefined, turn.signal);
         if (editors[1]) update(editors[1].i, 'completed');
         update(0, 'completed');
         preview();
@@ -335,7 +479,7 @@ export function chat(team: Member[], master: Call) {
     const compact = height < 7 + workers.length * 3;
     const clip = (s: string, limit: number) => wrap(clean(s).replace(/\s+/g, ' '), limit)[0];
     lines.push('  ' + gold(running + ' running') + mint('  ' + completed + ' completed') + red('  ' + failed + ' failed'),
-      '  ' + purple('Atlas') + dim('  Codex@localhost  ') + activity(rows[0], now));
+      '  ' + purple('Atlas') + dim('  ' + model + '  ') + activity(rows[0], now));
     workers.forEach((row, i) => {
       const member = team[i];
       const online = member.connected?.() ?? true;
@@ -357,7 +501,7 @@ export function chat(team: Member[], master: Call) {
     if (radar) return renderRadar(width, height);
     const lines = header(details ? 'Contributions' : 'Chat', width);
     const online = team.filter(member => member.connected?.() ?? true).length;
-    if (width >= 64) lines[0] += dim('     ·     ') + mint(online + '/' + team.length + ' available');
+    if (width >= 64) lines[0] += dim('     ·     ') + mint(team.length ? online + '/' + team.length + ' available' : 'Atlas solo');
     const now = Date.now();
     const assigned = rows.slice(1).filter(r => r.started !== undefined);
     const count = assigned.filter(r => r.phase === 'completed').length;
@@ -403,6 +547,12 @@ export function chat(team: Member[], master: Call) {
     visible.forEach((line, i) => lines.push((i ? '    ' : mint('  ❯ ')) + line.replace('▌', mint('▌'))));
     const hint = manual ? 'Enter /end on its own line to send' : scroll ? '↑ ' + scroll + ' lines above latest · End to return' :
       '↑↓ Scroll   ↵ Send   /improve   /reset';
+    if (approval) {
+      approval.visible = scroll === 0;
+      lines.push(gold('  Approval · ' + approval.stage + '   ↑↓ Review'),
+        mint(scroll ? '  End to return' : '  F8 Approve') + red('    Esc Decline'));
+      return lines;
+    }
     lines.push(notice ? gold('  ' + notice) : dim('  ' + hint),
       '  ' + mint('F1') + ' Help  ' + (width >= 60 ? mint('F2') + ' Team  ' : '') + mint('F3') + (details ? ' Chat  ' : ' Details  ') +
       gold('F5') + ' Stop  ' + (width >= (details ? 47 : 50) ? mint('F6') + ' Radar  ' : '') + mint('F10') + ' Exit');
@@ -412,6 +562,18 @@ export function chat(team: Member[], master: Call) {
     notice = '';
     if (key.name === 'paste-start') { paste = true; return; }
     if (key.name === 'paste-end') { paste = false; return; }
+    if (approval) {
+      if (paste) return;
+      if (key.name === 'escape') approval.decide(false);
+      else if (key.name === 'f8' && approval.visible && !scroll) approval.decide(true);
+      else if (key.name === 'f5') stopTurn();
+      else if (key.name === 'up') scroll++;
+      else if (key.name === 'down') scroll = Math.max(0, scroll - 1);
+      else if (key.name === 'pageup') scroll += page;
+      else if (key.name === 'pagedown') scroll = Math.max(0, scroll - page);
+      else if (key.name === 'end') scroll = 0;
+      return;
+    }
     const enter = key.name === 'return' || key.name === 'enter';
     if (!paste && (key.name === 'f5' || key.name === 'escape')) { stopTurn(); return; }
     if (!paste && key.name === 'f10') {
@@ -426,8 +588,10 @@ export function chat(team: Member[], master: Call) {
       add({ author: 'Help', text: [
         'F2 · team    F3 or Tab · details    F5 or /stop · stop turn    F6 Radar    F10 or /exit · exit',
         '/team · workers    /reset · clear chat    /paste · multiline input',
+        '/project · show project directory and test command',
         '/improve tui.ts <goal> · share source with local agents and the last answer with the author.',
-        '/dev <slug> <file.ts> <goal> · propose a change on a branch',
+        'Ask for a project change in chat. F8 approves the current step, Esc declines.',
+        '/dev <slug> <file> <goal> · propose a change on a branch',
         '/diff · review    /apply <code> · save    /discard · reject',
         '/status · Git status    After /apply: /test · /commit · /push · /pr · /rollback',
       ].join('\n') });
@@ -464,7 +628,8 @@ export function chat(team: Member[], master: Call) {
         void codeCommand(question);
         return;
       }
-      if (question === '/reset') { pending = session = undefined; lastAnswer = history = ''; messages = []; resetRows(); cachedWidth = scroll = 0; return; }
+      if (question === '/reset') { inspected.clear(); pending = session = undefined; lastAnswer = history = ''; messages = []; resetRows(); cachedWidth = scroll = 0; return; }
+      if (question === '/project') { add({ author: 'Project', text: projectInfo() }); scroll = 0; return; }
       if (question === '/team') return showTeam();
       void submit(question);
       return;
