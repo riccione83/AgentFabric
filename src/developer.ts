@@ -8,7 +8,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
-const root = fileURLToPath(new URL('.', import.meta.url));
+const root = fileURLToPath(new URL('../', import.meta.url));
 const execute = promisify(execFile);
 
 class AssertionFailure extends Error {}
@@ -123,7 +123,7 @@ async function prepare(plan: Awaited<ReturnType<typeof planBranch>>, slug: strin
   agents: Parameters<typeof improve>[2], status: Parameters<typeof improve>[3], cwd: string, signal?: AbortSignal, project?: Project, suggested?: string) {
   const git = (...args: string[]) => run(cwd, 'git', args);
   const withTests = !!project || !file.endsWith('test.ts');
-  const test = project ? testPath(project, file, suggested) : 'test.ts';
+  const test = project ? testPath(project, file, suggested) : 'tests/test.ts';
   const newTest = !!project && !project.files.includes(test);
   const files = withTests ? [file, test].sort() : [file];
   const modified = (newTest ? [' M ' + file, '?? ' + test] : files.map(name => ' M ' + name)).join('\0') + '\0';
@@ -196,7 +196,7 @@ async function prepare(plan: Awaited<ReturnType<typeof planBranch>>, slug: strin
         tested = true;
         return 'Project tests passed.';
       }
-      const tap = await run(cwd, process.execPath, ['--test', '--test-reporter=tap', 'test.ts'], stop);
+      const tap = await run(cwd, process.execPath, ['--test', '--test-reporter=tap', 'tests/test.ts'], stop);
       if (!/^# pass [1-9]\d*$/m.test(tap)) throw new Error('No passing tests reported. Commit blocked.');
       if (proposal.tests) verifyGeneratedTests(tap, proposal.tests.names);
       await verify();
@@ -297,7 +297,7 @@ export async function guidedDevelopment(plan: DevelopmentPlan, options: {
   const proposal = await prepare(branch, plan.slug, plan.file, project ? plan.goal : plan.file + ' ' + plan.goal,
     agents, status, cwd, signal, project, test);
   signal.throwIfAborted();
-  const targets = proposal.tests ? proposal.file + ' and ' + (test ?? 'test.ts') : proposal.file;
+  const targets = proposal.tests ? proposal.file + ' and ' + (test ?? 'tests/test.ts') : proposal.file;
   report(proposal.diff + '\n\nReview · ' + proposal.review);
   if (!await approve('Apply & test', 'Create ' + proposal.branch + ', apply ' + targets +
       (project ? '\nRun ' + JSON.stringify(project.runner) + ' in ' + project.testDir + ' and commit only on success?' :

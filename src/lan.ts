@@ -264,7 +264,7 @@ async function open(ip: string, port: number, key: Buffer, expected?: number, hi
 }
 
 // One session per host. The support service writes a private file outside the release.
-export async function takeSession(ip: string, dir = new URL('./.pairing/', import.meta.url)) {
+export async function takeSession(ip: string, dir = new URL('../.pairing/', import.meta.url)) {
   if (!local(ip)) return;
   const file = new URL(ip, dir);
   const raw = await readFile(file, 'utf8').catch(() => undefined);

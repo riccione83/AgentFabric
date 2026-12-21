@@ -19,7 +19,7 @@ export function workerCommand(provider: string, host?: string): [string, string[
   }
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(host)) throw new Error('Invalid SSH alias.');
   return ['ssh', ['-T', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oForwardAgent=no',
-    '-oClearAllForwardings=yes', '-oConnectTimeout=10', host, 'node', 'agentfabric/worker.ts', provider]];
+    '-oClearAllForwardings=yes', '-oConnectTimeout=10', host, 'node', 'agentfabric/src/worker.ts', provider]];
 }
 
 export function targets(spec: string, host?: string) {
@@ -56,7 +56,7 @@ type Chat = {
 const routing = [
   'Decide from the latest objective in any language. History is context only, never authorization.',
   'For an explicit request to implement, fix or change AgentFabric itself, including a request to find and fix a limitation,',
-  'return only {"mode":"develop","file":"tui.ts","slug":"short-kebab-name","goal":"specific self-contained task"}.',
+  'return only {"mode":"develop","file":"src/tui.ts","slug":"short-kebab-name","goal":"specific self-contained task"}.',
   'Choose one existing file, a lowercase slug up to 48 characters and a precise goal in the user language.',
   'tui.ts handles chat UI and Radar, fabric.ts planning, developer.ts Git workflow, improve.ts edits,',
   'agent.ts CLI execution, master.ts startup, prompt.ts plain input, discovery.ts and lan.ts networking.',

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { announce, discover } from './discovery.ts';
-import { pair, serve } from './lan.ts';
+import { announce, discover } from '../src/discovery.ts';
+import { pair, serve } from '../src/lan.ts';
 
 const ip = '127.0.0.1';
 
@@ -38,7 +38,7 @@ test('expire single-use pairing keys and fall back to manual entry', async () =>
   const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { pathToFileURL } = await import('node:url');
-  const { takeSession } = await import('./lan.ts');
+  const { takeSession } = await import('../src/lan.ts');
   const dir = pathToFileURL(await mkdtemp(tmpdir() + '/af-pair-') + '/');
   const file = new URL(ip, dir);
   try {
@@ -116,7 +116,7 @@ test('acknowledge remote cancellation and reuse the slot', async () => {
 });
 
 test('remote endpoints require explicit unicast IPv4 and valid port and password', async () => {
-  const { endpoint, validPassword, pairRemote } = await import('./lan.ts');
+  const { endpoint, validPassword, pairRemote } = await import('../src/lan.ts');
   assert.deepEqual(endpoint('192.0.2.8'), { ip: '192.0.2.8', port: 7483 });
   assert.deepEqual(endpoint('100.64.1.1:443'), { ip: '100.64.1.1', port: 443 });
   for (const bad of ['0.0.0.0', '224.0.0.1', '169.254.169.254', 'localhost', '1.2.3.4:0',
@@ -126,7 +126,7 @@ test('remote endpoints require explicit unicast IPv4 and valid port and password
 });
 
 test('remote pairing rejects wrong passwords and authenticates independent multi-slot workers', async () => {
-  const { serveRemote, pairRemote } = await import('./lan.ts');
+  const { serveRemote, pairRemote } = await import('../src/lan.ts');
   const { randomBytes } = await import('node:crypto');
   const password = () => randomBytes(24).toString('base64url');
   const a = password(), b = password();

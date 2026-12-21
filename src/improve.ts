@@ -1,21 +1,25 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { projectSource, testPath, type Project } from './project.ts';
 import type { Call } from './fabric.ts';
 
-const root = fileURLToPath(new URL('.', import.meta.url));
-export const sources = ['developer.ts', 'project.ts', 'atlas.ts', 'agent.ts', 'discovery.ts', 'fabric.ts', 'improve.ts', 'lan.ts', 'lan.test.ts',
-  'master.ts', 'prompt.ts', 'support.ts', 'test.ts', 'tui.ts', 'worker.ts'];
+const root = fileURLToPath(new URL('../', import.meta.url));
+export const sources = [
+  'src/agent.ts', 'src/atlas.ts', 'src/developer.ts', 'src/discovery.ts', 'src/fabric.ts',
+  'src/improve.ts', 'src/lan.ts', 'src/master.ts', 'src/project.ts', 'src/prompt.ts',
+  'src/support.ts', 'src/tui.ts', 'src/worker.ts', 'tests/lan.test.ts', 'tests/test.ts',
+];
 
 export function parseRequest(request: string) {
-  const [file, ...rest] = request.trim().split(/\s+/);
+  const [input, ...rest] = request.trim().split(/\s+/);
+  const file = sources.find(path => path === input || basename(path) === input);
   const goal = rest.join(' ');
-  if (!sources.includes(file) || !goal || goal.length > 4000) {
+  if (!file || !goal || goal.length > 4000) {
     throw new Error('Usage: /improve tui.ts <goal>. Allowed files: ' + sources.join(', '));
   }
   return { file, goal };
@@ -90,7 +94,7 @@ export async function appendTests(original: string, tests: unknown) {
 async function readSource(dir: string, file: string) {
   const path = join(dir, file);
   const stat = await lstat(path);
-  if (!stat.isFile() || stat.size > 128000) throw new Error('Invalid source: ' + file);
+  if (!stat.isFile() || stat.size > 128000 || await realpath(path) !== join(await realpath(dir), file)) throw new Error('Invalid source: ' + file);
   return readFile(path, 'utf8');
 }
 
@@ -98,6 +102,7 @@ async function readSource(dir: string, file: string) {
 async function check(snapshot: Map<string, string>, signal?: AbortSignal) {
   const cwd = await mkdtemp(join(tmpdir(), 'agentfabric-check-'));
   try {
+    await Promise.all(['src', 'tests'].map(folder => mkdir(join(cwd, folder))));
     for (const [file, text] of snapshot) await writeFile(join(cwd, file), text);
     await writeFile(join(cwd, 'package.json'), '{"type":"module"}');
     // Resolve the compiler API used to check generated test callbacks in the temporary copy.
@@ -121,7 +126,7 @@ export async function improve(request: string, previous: string, agents: Call[],
   external?: { project: Project; file: string; test?: string }) {
   signal?.throwIfAborted();
   const { file, goal } = external ? { file: external.file, goal: request } : parseRequest(request);
-  const testFile = external?.test ?? 'test.ts';
+  const testFile = external?.test ?? 'tests/test.ts';
   if (external && (dir !== external.project.root ||
       (withTests && testFile !== testPath(external.project, file, external.test)))) {
     throw new Error('Invalid project or test path.');
@@ -150,7 +155,7 @@ export async function improve(request: string, previous: string, agents: Call[],
       'Include 1-8 replacements and 1-5 new deterministic regression tests for the changed behavior. ' +
       'Each unique English name must start with a letter and use only letters, digits and spaces, 3-120 characters. ' +
       'Provide TypeScript statements inside an async node:test callback. Use assert methods (node:assert/strict already available). ' +
-      'Use local await import() for tested functions. No wrappers, hooks, skipped tests, network, real providers or external effects. ' +
+      'Tests live in tests/test.ts. Use await import("../src/module.ts") for tested functions. No wrappers, hooks, skipped tests, network, real providers or external effects. ' +
       'Mock dependencies. Test public behavior and failure cases. Tests should catch the bug before the fix. '
     : 'Return only a JSON array of 1-8 replacements [{"before":"...","after":"..."}]. ';
   const raw = await author('Make a small code change in the provided file. ' +
@@ -208,10 +213,10 @@ export async function improve(request: string, previous: string, agents: Call[],
       if (await read(name) !== text) throw new Error('Sources changed. Discard the proposal and try again.');
     }
     const backup = await mkdtemp(join(external ? tmpdir() : dir, '.backup-'));
-    const backupName = (name: string) => external ? name === file ? 'source' : 'tests' : name;
+    const backupName = (name: string) => external ? name === file ? 'source' : 'tests' : basename(name);
     for (const [name, text] of changes) {
       if (snapshot.has(name)) await writeFile(join(backup, backupName(name)), snapshot.get(name)!, { flag: 'wx', mode: 0o600 });
-      if (!external) await writeFile(join(backup, 'new-' + name), text, { flag: 'wx' });
+      if (!external) await writeFile(join(backup, 'new-' + basename(name)), text, { flag: 'wx' });
     }
     const saved: string[] = [];
     try {
@@ -223,7 +228,7 @@ export async function improve(request: string, previous: string, agents: Call[],
         }
         if (await read(name) !== snapshot.get(name)) throw new Error('File changed during review.');
         if (external) await writeFile(join(dir, name), changes.get(name)!);
-        else await rename(join(backup, 'new-' + name), join(dir, name));
+        else await rename(join(backup, 'new-' + basename(name)), join(dir, name));
         saved.push(name);
       }
     } catch (error) {

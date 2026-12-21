@@ -1,10 +1,14 @@
 # AgentFabric
 
-**Coordinate Codex and Claude from one terminal, locally, on a LAN or across networks.**
+**One terminal for Codex and Claude across local and remote machines.**
+
+[![Node.js](https://img.shields.io/badge/Node.js-22.21%2B-417E38)](https://nodejs.org/) [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+Ask a question about a codebase, compare independent reviews, or take a small change from a proposal to a tested draft pull request.
 
 Give Atlas a goal, optionally select up to four worker slots, and watch the assignments run in parallel. Atlas uses your local Codex CLI to plan the work, compare the replies, and write one answer in the language of your request.
 
-[Quick start](#quick-start) · [Controls](#terminal-controls) · [Remote workers](#remote-workers) · [Windows workers](#windows-workers) · [Code review](#assisted-code-changes) · [Development](#development)
+[Quick start](#quick-start) · [Controls](#terminal-controls) · [Remote workers](#remote-workers) · [Windows workers](#windows-workers) · [Project inspection](#inspect-a-project) · [Code review](#assisted-code-changes-in-agentfabric) · [Development](#development)
 
 > **Experimental.** Use trusted machines and prefer a private VPN across networks. Each CLI uses its own credentials and may send prompts or source code to its provider. Keep LAN ports private and restrict remote access to trusted controllers.
 
@@ -12,7 +16,7 @@ Give Atlas a goal, optionally select up to four worker slots, and watch the assi
 
 Use Node.js 22.21+ or 24, npm, and an authenticated Codex CLI on the controller. For a mixed team, install and sign in to a Claude CLI that supports `--safe-mode`. Basic chat has no npm runtime dependencies.
 
-From the project root in an interactive terminal, run
+In an interactive terminal at the root of your AgentFabric checkout, run
 
 ```sh
 npm start
@@ -42,7 +46,33 @@ agentfabric
 
 Choose two local agents and ask for a change in chat. Use `/project` to check the scope and test command, or `agentfabric --project` to inspect them offline. Chat works outside Git. Guided edits require a clean Git repository and eligible tracked source files under the launch directory. Paths are relative to the Git root. Hidden paths, symlinks and files over 128,000 bytes are excluded from editing.
 
-Atlas receives up to 400 candidate paths during planning. Use only projects whose filenames can be shared with the planner. **F8** approves sharing selected contents, then applying the reviewed diff and running tests on a new branch. **Esc** declines the current step. Each change covers one implementation file and one existing or new test file. Publishing to GitHub requires separate approval.
+### Inspect a project
+
+Try these prompts in the full-screen chat of another project.
+
+```text
+Explain how this project works. Trace the main entry point across modules
+and cite the files you actually inspected.
+```
+
+```text
+Read the other files. Ask Codex to review sensors.py and Claude to review
+train.py in parallel. Explain how their interfaces fit together.
+```
+
+The local index covers supported source files, README files and common dependency manifests under the launch directory. It includes untracked files that Git does not ignore. Outside a repository, AgentFabric uses a temporary Git directory to apply ignore rules. Git must be installed. No files are staged. Hidden paths, common secret filenames and dependency directories are filtered. Symlinks, non-text files and files larger than 1 MiB are skipped during reading. Review the list carefully because filters cannot identify every secret.
+
+| Step | What leaves the machine |
+| --- | --- |
+| Planning | Atlas receives the question, recent chat history, the candidate count and up to 400 tracked source paths. |
+| Read source | **F8** sends the displayed selection to Atlas through the local Codex CLI. **Esc** cancels. |
+| Share source | For parallel review, check each task, recipient and file list. A separate **F8** sends each worker its assigned material. A remote worker can forward it to its own provider. |
+
+A batch covers up to 24 files with a shared budget of about 96,000 characters. Atlas marks excerpts and skipped files. Ask about other files to prioritize unseen paths, or name a module to focus on it. The index ranks the full list before limiting a batch. Use `/reset` to clear chat history and inspection progress. Large assignments require an updated network worker. Remote analysis cannot write to the controller's checkout.
+
+### Make a reviewed change
+
+Use only projects whose filenames can be shared with the planner. **F8** approves sharing selected contents, then applying the reviewed diff and running tests on a new branch. **Esc** declines the current step. Each change covers one implementation file and one existing or new test file. Publishing to GitHub requires separate approval.
 
 AgentFabric looks for a test command from the current directory up to the Git root. It recognizes Node package scripts, Cargo, Go, Maven, Gradle and pytest, with fallbacks for JavaScript and Python. To specify your own executable and arguments in the launch directory, use e.g. `agentfabric --test-command python3 -m unittest`. Shell pipelines are unsupported. Install the project's dependencies first. Only approve tests in trusted projects. They run locally with your permissions and may cover the entire repository. Success depends on the command's exit code, so check that it discovers the proposed tests.
 
@@ -62,7 +92,7 @@ flowchart LR
     S --> R
 ```
 
-Atlas answers directly by default. Standalone greetings such as `Ciao`, `Buongiorno` and `Hello Atlas` get a fixed local reply without planning or model calls. A greeting followed by a request goes through normal routing. Other direct replies take one model call. Selected workers are available on demand. Ask for a specific worker or a second opinion to request delegation. Press **Enter** without selecting anyone for an Atlas-only session. Guided edits still need two local agents.
+Atlas answers directly by default. Standalone greetings such as `Ciao`, `Buongiorno` and `Hello Atlas` get a fixed local reply without planning or model calls. A greeting followed by a request goes through normal routing. Ordinary direct replies take one model call. Project inspections include a separate analysis step. Selected workers are available on demand. Ask for a specific worker or a second opinion to request delegation. Press **Enter** without selecting anyone for an Atlas-only session. Guided edits still need two local agents.
 
 In full-screen chat, Atlas keeps a local Codex app server running over stdio and streams direct answers and summaries as text arrives. A delegation message identifies each worker before it returns a result. Press **F5** to stop. Incomplete replies stay visible but are excluded from future context.
 
@@ -70,7 +100,7 @@ Each request uses a separate ephemeral read-only thread with the chat context ma
 
 To choose a GPT model for Atlas, launch `agentfabric --atlas-model <id>` using a model available to your local Codex CLI. Put this option first. It applies to planning, direct replies, source inspection and synthesis. Workers keep their own defaults. An unavailable model raises an error.
 
-A delegated turn with *N* assignments normally makes *N + 2* calls including planning and synthesis. A single run with an explicit worker list requires one task per listed slot.
+A regular delegated chat turn with *N* assignments normally makes *N + 2* calls including planning and synthesis. A single run with an explicit worker list requires one task per listed slot.
 
 Each provider call has a five-minute deadline. SSH and LAN requests allow another 30 seconds. Atlas waits for all workers. In chat, if at least one reply arrives, Atlas synthesizes the available answers and is instructed to disclose missing contributions. Single runs require every reply. If all workers fail, Atlas reports their errors by name and skips synthesis.
 
@@ -131,7 +161,7 @@ Discovery replies are unauthenticated. Each worker node accepts one controller s
 Install development dependencies with `npm ci`. In full-screen chat, select local Codex first and local Claude second. Try a small change before a larger feature.
 
 ```text
-/improve tui.ts Add a short F1 help hint to the empty chat screen. Preserve the 48 × 15 layout.
+/improve src/tui.ts Add a short F1 help hint to the empty chat screen. Preserve the 48 × 15 layout.
 ```
 
 | Stage | What happens |
@@ -156,7 +186,7 @@ Start from a clean Git checkout with development dependencies installed and sele
 Add a count of idle workers to Agent Radar, test the change and open a draft pull request.
 ```
 
-Atlas uses the planning turn to choose between discussion and development. It selects one allowlisted TypeScript module and suggests a branch name. For production changes, the author also writes one to five regression tests. Atlas appends these to `test.ts` without replacing existing cases. The reviewer sees the code and new tests together. It has not read the full repository at this point. Check the proposed scope before proceeding.
+Atlas uses the planning turn to choose between discussion and development. It selects one allowlisted TypeScript module and suggests a branch name. For production changes, the author also writes one to five regression tests. Atlas appends these to `tests/test.ts` without replacing existing cases. The reviewer sees the code and new tests together. It has not read the full repository at this point. Check the proposed scope before proceeding.
 
 Use **F8** to approve the current step or **Esc** to decline. Scroll with the arrow keys or Page Up and Page Down. Return to the bottom with End to approve.
 
@@ -173,7 +203,7 @@ Read both diffs before approving execution. The commit is blocked unless every g
 In a clean Git checkout, select two local agents and use the full-screen chat. The first proposes the change and its tests, and the second must approve both. A branch name is a lowercase slug of up to 60 characters. Choose a new name for each run.
 
 ```text
-/dev welcome-hint tui.ts Show a concise F1 shortcut in the empty chat view.
+/dev welcome-hint src/tui.ts Show a concise F1 shortcut in the empty chat view.
 ```
 
 1. Inspect the proposed base and branch, review and diff. Use `/discard` to leave Git untouched.
@@ -219,6 +249,24 @@ The project runs TypeScript directly through Node.js. There is no build step. Th
 | `npm ci` | Install pinned development dependencies |
 | `npm run check` | Run strict TypeScript checks |
 | `npm test` | Exercise orchestration, terminal helpers, cancellation and assisted edits |
-| `node --test lan.test.ts` | Exercise UDP discovery, TLS pairing, feedback and cancellation on loopback |
+| `npm run test:lan` | Exercise UDP discovery, TLS pairing, feedback and cancellation on loopback |
 
-Start with [master.ts](master.ts) for session setup, [fabric.ts](fabric.ts) for orchestration, [tui.ts](tui.ts) for terminal rendering and [improve.ts](improve.ts) for reviewed changes. The worker entry point is [worker.ts](worker.ts). [discovery.ts](discovery.ts) and [lan.ts](lan.ts) handle network communication.
+### Repository layout
+
+| Location | Responsibility |
+| --- | --- |
+| [cli.mjs](cli.mjs) and [scripts/](scripts/) | Executable entry point and local setup |
+| [src/master.ts](src/master.ts) and [src/tui.ts](src/tui.ts) | Team selection, terminal chat and Radar |
+| [src/atlas.ts](src/atlas.ts), [src/fabric.ts](src/fabric.ts) and [src/agent.ts](src/agent.ts) | Streaming, routing, delegation and CLI adapters |
+| [src/project.ts](src/project.ts) | Project inventory, source selection and test detection |
+| [src/developer.ts](src/developer.ts) and [src/improve.ts](src/improve.ts) | Reviewed edits, Git branches, tests and draft pull requests |
+| [src/worker.ts](src/worker.ts), [src/discovery.ts](src/discovery.ts) and [src/lan.ts](src/lan.ts) | Worker runtime, discovery and TLS sessions |
+| [tests/](tests/) | Application and loopback integration tests |
+
+## Contributing
+
+Keep changes focused. Include a regression test for behavior changes and update the relevant documentation. Run the strict type check and both test suites before submitting a pull request. Describe the operating systems and Node versions tested. Use synthetic fixtures and remove credentials, pairing codes, private paths and proprietary code from logs.
+
+## License
+
+AgentFabric is distributed under the [MIT License](LICENSE).

@@ -147,7 +147,7 @@ export function isolatedArgs(args: string[]) {
 
 async function codex(args: string[], input: string, mode: 'text' | 'login' | 'check' = 'text', feedback?: ProcessFeedback, signal?: AbortSignal) {
   if (process.platform === 'win32') {
-    const isolated = fileURLToPath(new URL('./.codex-cli/node_modules/@openai/codex/bin/codex.js', import.meta.url));
+    const isolated = fileURLToPath(new URL('../.codex-cli/node_modules/@openai/codex/bin/codex.js', import.meta.url));
     if (await access(isolated).then(() => true, () => false)) {
       return run(process.execPath, [isolated, ...isolatedArgs(args)], input, providerTimeout, mode, feedback, signal);
     }

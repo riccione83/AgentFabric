@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const bin = join(homedir(), '.local', 'bin');
 const path = join(bin, 'agentfabric');
-const target = fileURLToPath(new URL('./cli.mjs', import.meta.url));
+const target = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 await mkdir(bin, { recursive: true });
 try {
   await symlink(target, path);

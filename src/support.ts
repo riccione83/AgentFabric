@@ -1,15 +1,15 @@
+import { sources } from './improve.ts';
 import { verify } from 'node:crypto';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { isIPv4 } from 'node:net';
 import { request } from 'node:https';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkCodex, ProviderError, type Check } from './agent.ts';
 
-const root = fileURLToPath(new URL('.', import.meta.url));
-const files = ['project.ts', 'atlas.ts', 'developer.ts', 'agent.ts','fabric.ts','master.ts','test.ts','worker.ts','lan.ts','lan.test.ts',
-  'discovery.ts','prompt.ts','tui.ts','improve.ts','Start-Windows.cmd','package.json','package-lock.json','README.md',
-  'support.ts','Diagnose.cmd','Update.cmd'];
+const root = fileURLToPath(new URL('../', import.meta.url));
+const files = [...sources, 'Start-Windows.cmd', 'Diagnose.cmd', 'Update.cmd', 'package.json', 'package-lock.json',
+  'cli.mjs', 'scripts/setup.mjs', 'tsconfig.json', 'README.md', 'LICENSE'];
 
 export function verifiedFiles(payload: string, signature: string, cert: string) {
   if (!verify('sha256', Buffer.from(payload), cert, Buffer.from(signature, 'base64'))) {
@@ -78,6 +78,7 @@ async function update(cert: string) {
     await readFile(join(root, name), 'utf8') !== value));
   if (!changed.includes(true)) return console.log('Already up to date.');
   const folder = await mkdtemp(join(root, '..', 'AgentFabric-'));
+  for (const dir of ['src', 'tests', 'scripts']) await mkdir(join(folder, dir));
   for (const { name, value } of entries) await writeFile(join(folder, name), value, { flag: 'wx' });
   await writeFile(join(folder, 'support.pem'), cert, { flag: 'wx' });
   console.log('Update verified. Open Start-Windows.cmd in the new folder:', folder);

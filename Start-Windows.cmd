@@ -10,7 +10,7 @@ if not exist ".codex-cli" mkdir ".codex-cli" || goto failed
 call npm.cmd install --prefix ".codex-cli" --no-save --package-lock=false --ignore-scripts --include=optional --no-audit --no-fund @openai/codex@0.178.0
 if errorlevel 1 goto failed
 :startworker
-node worker.ts --check-and-serve 4
+node src/worker.ts --check-and-serve 4
 if not errorlevel 1 exit /b 0
 :failed
 pause

@@ -16,7 +16,7 @@ const args = process.argv.slice(2);
 const model = args[0] === '--atlas-model' ? args.splice(0, 2)[1] ?? '' : undefined;
 const override = args[0] === '--test-command' ? args.slice(1) : [];
 const [goal, spec = 'codex', host, extra] = override.length ? [] : args;
-const self = process.cwd() === resolve(fileURLToPath(new URL('.', import.meta.url)));
+const self = process.cwd() === resolve(fileURLToPath(new URL('../', import.meta.url)));
 const out = process.stderr;
 
 function dashboard(labels: string[]) {
@@ -237,7 +237,7 @@ try {
   } else if (goal === '--project') {
     const project = await openProject(process.cwd());
     console.log(JSON.stringify({ directory: project.cwd, root: project.root, files: project.files.length, readable: project.readable.length,
-      tests: self ? ['node', '--test', 'test.ts'] : project.runner, testDir: project.testDir }, null, 2));
+      tests: self ? ['node', '--test', 'tests/test.ts'] : project.runner, testDir: project.testDir }, null, 2));
   } else if (extra !== undefined) throw new Error('Usage: agentfabric "goal" [codex,claude,codex@lab]');
   else if (goal === undefined || goal === '--plain') {
     await interactive(atlas, !goal && !!process.stdin.isTTY && !!out.isTTY && process.env.TERM !== 'dumb');

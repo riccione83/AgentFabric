@@ -1,8 +1,8 @@
 import { basename } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnosis, execArgs, isolatedArgs, run } from './agent.ts';
-import { delegation, orchestrate, selection, targets, workerCommand } from './fabric.ts';
+import { diagnosis, execArgs, isolatedArgs, run } from '../src/agent.ts';
+import { delegation, orchestrate, selection, targets, workerCommand } from '../src/fabric.ts';
 
 test('validate assignments without accepting model-supplied commands', () => {
   const plan = { name: 'Apollo', task: 'Write a motto' };
@@ -19,7 +19,7 @@ test('only the operator chooses providers and hosts', () => {
   const [cmd, args] = workerCommand('claude', 'lab');
   assert.equal(cmd, 'ssh');
   assert.ok(args.includes('-oStrictHostKeyChecking=yes'));
-  assert.deepEqual(args.slice(-4), ['lab', 'node', 'agentfabric/worker.ts', 'claude']);
+  assert.deepEqual(args.slice(-4), ['lab', 'node', 'agentfabric/src/worker.ts', 'claude']);
   assert.equal(workerCommand('codex')[0], process.execPath);
 });
 
@@ -191,7 +191,7 @@ test('classify provider failures without exposing stderr', async () => {
 test('keep multiline paste separate from the next turn', async () => {
   const { PassThrough } = await import('node:stream');
   const { createInterface } = await import('node:readline/promises');
-  const { readPrompt } = await import('./prompt.ts');
+  const { readPrompt } = await import('../src/prompt.ts');
   const input = new PassThrough();
   const output = new PassThrough();
   const terminal = createInterface({ input, output, terminal: true });
@@ -229,7 +229,7 @@ test('parse login status and JSON results without exposing private data', async 
 
 test('reject invalid signatures and unexpected update files', async () => {
   const { generateKeyPairSync, sign } = await import('node:crypto');
-  const { verifiedFiles } = await import('./support.ts');
+  const { verifiedFiles } = await import('../src/support.ts');
   const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const publicPem = publicKey.export({ format: 'pem', type: 'spki' }).toString();
   const payload = JSON.stringify({ '../test': 'x' });
@@ -249,7 +249,7 @@ test('Windows CLI uses consistent execution flags and preserves login', () => {
 });
 
 test('picker supports ordering, removal, capacity and select all', async () => {
-  const { toggle, selectAll } = await import('./tui.ts');
+  const { toggle, selectAll } = await import('../src/tui.ts');
   assert.deepEqual(toggle([2, 0], 1), [2, 0, 1]);
   assert.deepEqual(toggle([2, 0], 2), [0]);
   assert.deepEqual(toggle([2, 0, 1, 3], 4), [2, 0, 1, 3]);
@@ -259,7 +259,7 @@ test('picker supports ordering, removal, capacity and select all', async () => {
 });
 
 test('wrap long words, preserve lines and strip terminal controls', async () => {
-  const { wrap, activity } = await import('./tui.ts');
+  const { wrap, activity } = await import('../src/tui.ts');
   assert.deepEqual(wrap('chat\n\x1b[2J123456', 4), ['chat', '1234', '56']);
   const row = { name: 'Ada', phase: 'started', task: 'x', started: 0, pulse: 4000 };
   assert.doesNotMatch(activity(row, 13000), /silent/);
@@ -313,7 +313,7 @@ test('stop during planning prevents delegation', async () => {
 });
 
 test('reject traversal, ambiguous edits, overlaps and invisible controls', async () => {
-  const { parseRequest, editSource } = await import('./improve.ts');
+  const { parseRequest, editSource } = await import('../src/improve.ts');
   for (const path of ['../tui.ts', '/tmp/test.ts', '.env', 'package.json', 'node_modules/x.ts']) {
     assert.throws(() => parseRequest(path + ' change'));
   }
@@ -324,16 +324,14 @@ test('reject traversal, ambiguous edits, overlaps and invisible controls', async
 });
 
 test('review, preview, confirm and back up an edit', async () => {
-  const { improve } = await import('./improve.ts');
-  const { mkdtemp, readFile, writeFile, copyFile, rm, readdir } = await import('node:fs/promises');
+  const { improve } = await import('../src/improve.ts');
+  const { mkdtemp, readFile, writeFile, cp, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const dir = await mkdtemp(join(tmpdir(), 'af-review-'));
   try {
-    for (const file of (await readdir('.')).filter(name => name.endsWith('.ts'))) {
-      await copyFile(file, join(dir, file));
-    }
-    const path = join(dir, 'prompt.ts');
+    for (const folder of ['src', 'tests']) await cp(folder, join(dir, folder), { recursive: true });
+    const path = join(dir, 'src/prompt.ts');
     const before = await readFile(path, 'utf8');
     const patch = async () => JSON.stringify([{ before: 'export function readPrompt', after: '// Example\nexport function readPrompt' }]);
     const review = async () => '{"approved":true,"reason":"ok"}';
@@ -365,18 +363,16 @@ test('report both local timeouts without exposing stderr', async () => {
 async function withProject(check: (dir: string, git: (...args: string[]) => Promise<string>) => Promise<void>) {
   const { execFile } = await import('node:child_process');
   const { promisify } = await import('node:util');
-  const { mkdtemp, writeFile, copyFile, rm, readdir } = await import('node:fs/promises');
+  const { mkdtemp, writeFile, cp, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const dir = await mkdtemp(join(tmpdir(), 'af-dev-'));
   const git = async (...args: string[]) => (await promisify(execFile)('git', args, { cwd: dir })).stdout.trim();
   try {
-    for (const file of (await readdir('.')).filter(name => name.endsWith('.ts'))) {
-      await copyFile(file, join(dir, file));
-    }
-    await copyFile('.gitignore', join(dir, '.gitignore'));
+    for (const folder of ['src', 'tests']) await cp(folder, join(dir, folder), { recursive: true });
+    await cp('.gitignore', join(dir, '.gitignore'));
     // Never recursively invoke this suite from the test repository.
-    await writeFile(join(dir, 'test.ts'), "import test from 'node:test'; import assert from 'node:assert/strict'; test('fixture', () => {});\n");
+    await writeFile(join(dir, 'tests/test.ts'), "import test from 'node:test'; import assert from 'node:assert/strict'; test('fixture', () => {});\n");
     await git('init', '-b', 'main');
     await git('config', 'user.email', 'test@example.invalid');
     await git('config', 'user.name', 'AgentFabric Test');
@@ -390,12 +386,12 @@ async function withProject(check: (dir: string, git: (...args: string[]) => Prom
 function fixtureProposal(before: string, after: string, name = 'prompt is exported') {
   return JSON.stringify({
     edits: [{ before, after }],
-    tests: [{ name, body: "const { readPrompt } = await import('./prompt.ts'); assert.equal(typeof readPrompt, 'function');" }],
+    tests: [{ name, body: "const { readPrompt } = await import('../src/prompt.ts'); assert.equal(typeof readPrompt, 'function');" }],
   });
 }
 
 test('developer mode protects the base, checks review and commits only the tested edit', async () => {
-  const { develop, planBranch, gitStatus } = await import('./developer.ts');
+  const { develop, planBranch, gitStatus } = await import('../src/developer.ts');
   const { readFile, writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
   await withProject(async (dir, git) => {
@@ -409,7 +405,7 @@ test('developer mode protects the base, checks review and commits only the teste
     const proposal = await propose('demo');
     await assert.rejects(proposal.apply('bad'), /confirmation/);
     assert.equal(await gitStatus(dir), '## main');
-    const path = join(dir, 'prompt.ts');
+    const path = join(dir, 'src/prompt.ts');
     const original = await readFile(path, 'utf8');
     await writeFile(path, original + '// user edit');
     await assert.rejects(proposal.apply(proposal.id), /clean/);
@@ -420,7 +416,7 @@ test('developer mode protects the base, checks review and commits only the teste
     await assert.rejects(proposal.action('/push'), /Unavailable/);
     await assert.rejects(proposal.action('/pr'), /Unavailable/);
     await proposal.action('/test');
-    const tests = join(dir, 'test.ts');
+    const tests = join(dir, 'tests/test.ts');
     const reviewed = await readFile(tests, 'utf8');
     assert.match(reviewed, /exports prompt 1/);
     await writeFile(tests, reviewed + '// unrelated change');
@@ -432,7 +428,7 @@ test('developer mode protects the base, checks review and commits only the teste
     await assert.rejects(proposal.action('/rollback'), /changed/);
     await writeFile(path, proposal.result);
     await proposal.action('/commit');
-    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts\ntest.ts');
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'src/prompt.ts\ntests/test.ts');
     assert.equal(await git('rev-parse', 'main'), base);
     const remote = join(dir, '.git', 'test-remote.git');
     await git('init', '--bare', remote);
@@ -453,7 +449,7 @@ test('F6 opens compact Radar for four slots and restores the chat draft', async 
   const { execFile } = await import('node:child_process');
   const { promisify, stripVTControlCharacters } = await import('node:util');
   const { stderr } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
-    import { chat } from './tui.ts';
+    import { chat } from './src/tui.ts';
     process.stdin.setRawMode = () => {};
     Object.assign(process.stderr, { columns: 48, rows: 15 });
     const slots = Array.from({length: 4}, () => ({ label: 'codex@localhost', execute: async () => 'ok' }));
@@ -472,7 +468,7 @@ test('F6 opens compact Radar for four slots and restores the chat draft', async 
 });
 
 test('Atlas routes validated edits locally and keeps ordinary requests in chat', async () => {
-  const plan = { file: 'tui.ts', slug: 'show-count', goal: 'Add a count' };
+  const plan = { file: 'src/tui.ts', slug: 'show-count', goal: 'Add a count' };
   const route = (value: unknown) => orchestrate('Change AgentFabric', async () => JSON.stringify(value),
     [async () => assert.fail('must not delegate source to chat workers')], () => {}, {
       labels: ['remote'], history: '', onDevelopment: async actual => {
@@ -494,7 +490,7 @@ test('Atlas routes validated edits locally and keeps ordinary requests in chat',
 });
 
 test('guided changes stop at each declined permission and preserve the tested local commit', async () => {
-  const { guidedDevelopment } = await import('./developer.ts');
+  const { guidedDevelopment } = await import('../src/developer.ts');
   await withProject(async (dir, git) => {
     await git('remote', 'add', 'origin', 'https://github.com/example/fixture.git');
     await git('config', 'protocol.https.allow', 'never');
@@ -504,7 +500,7 @@ test('guided changes stop at each declined permission and preserve the tested lo
     const stages: string[] = [];
     const events: string[] = [];
     let calls = 0;
-    const plan = { file: 'prompt.ts', slug: 'prompt-hint', goal: 'Add hint' };
+    const plan = { file: 'src/prompt.ts', slug: 'prompt-hint', goal: 'Add hint' };
     const run = (allow: number) => guidedDevelopment(plan, {
       agents: [
         async () => { calls++; return fixtureProposal('export function readPrompt', '// hint\nexport function readPrompt'); },
@@ -530,7 +526,7 @@ test('guided changes stop at each declined permission and preserve the tested lo
     assert.match(await run(2), /Kept locally/);
     assert.deepEqual(stages, ['Share source', 'Share source', 'Apply & test', 'Share source', 'Apply & test', 'Publish PR']);
     assert.ok(events.includes('Local tests passed.'));
-    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts\ntest.ts');
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'src/prompt.ts\ntests/test.ts');
     assert.equal(await git('branch', '-r'), 'origin/main');
   });
 });
@@ -549,22 +545,22 @@ test('chat synthesizes available replies without forwarding internal failures', 
 });
 
 test('runner timeouts and denied permissions have distinct diagnostics', async () => {
-  const { testFailure } = await import('./developer.ts');
+  const { testFailure } = await import('../src/developer.ts');
   assert.match(testFailure(Object.assign(new Error(), { code: 'EACCES' })).message, /Permission denied/);
   assert.match(testFailure(Object.assign(new Error(), { killed: true })).message, /90 seconds/);
   assert.doesNotMatch(testFailure(new Error('PRIVATE')).message, /PRIVATE/);
 });
 
 test('a failed repair triggers a second reviewed edit, then tests unlock commit', async () => {
-  const { develop } = await import('./developer.ts');
+  const { develop } = await import('../src/developer.ts');
   const { appendFile, writeFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
   await withProject(async (dir, git) => {
-    await appendFile(join(dir, 'prompt.ts'), 'export const value = 0;\n');
-    await writeFile(join(dir, 'test.ts'), `
+    await appendFile(join(dir, 'src/prompt.ts'), 'export const value = 0;\n');
+    await writeFile(join(dir, 'tests/test.ts'), `
       import test from 'node:test';
       import assert from 'node:assert/strict';
-      import { value } from './prompt.ts';
+      import { value } from '../src/prompt.ts';
       test('value must be three', () => assert.equal(value, 3, 'PRIVATE'));
     `);
     await git('commit', '-am', 'Regression fixture');
@@ -591,12 +587,12 @@ test('a failed repair triggers a second reviewed edit, then tests unlock commit'
     assert.equal(reviews, 3);
     assert.deepEqual(approved, ['Repair & test', 'Repair & test']);
     await proposal.action('/commit');
-    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'prompt.ts\ntest.ts');
+    assert.equal(await git('diff', '--name-only', 'main', 'HEAD'), 'src/prompt.ts\ntests/test.ts');
   });
 });
 
 test('generated tests are append-only, unique, bounded and confined to callbacks', async () => {
-  const { appendTests } = await import('./improve.ts');
+  const { appendTests } = await import('../src/improve.ts');
   const valid = { name: 'new case', body: 'assert.equal(1, 1);' };
   const original = "test('existing', () => {});\n";
   const tests = await appendTests(original, [valid]);
@@ -608,7 +604,7 @@ test('generated tests are append-only, unique, bounded and confined to callbacks
 });
 
 test('a skipped or missing generated test blocks the commit', async () => {
-  const { verifyGeneratedTests } = await import('./developer.ts');
+  const { verifyGeneratedTests } = await import('../src/developer.ts');
   const tap = 'ok 1 - existing\nok 2 - new case';
   verifyGeneratedTests(tap, ['new case']);
   for (const suffix of [' # SKIP', ' # TODO', ' extra']) {
@@ -617,8 +613,8 @@ test('a skipped or missing generated test blocks the commit', async () => {
 });
 
 test('Retry never repeats M01 model failures or successful siblings', async () => {
-  const { orchestrate } = await import('./fabric.ts');
-  const { diagnosis } = await import('./agent.ts');
+  const { orchestrate } = await import('../src/fabric.ts');
+  const { diagnosis } = await import('../src/agent.ts');
   const message = diagnosis('model_not_found');
   assert.match(message, /\bM01\b/);
   let failures = 0;
@@ -633,8 +629,8 @@ test('Retry never repeats M01 model failures or successful siblings', async () =
 });
 
 test('Retry repeats N01 network failures exactly once without repeating successful siblings', async () => {
-  const { orchestrate } = await import('./fabric.ts');
-  const { diagnosis } = await import('./agent.ts');
+  const { orchestrate } = await import('../src/fabric.ts');
+  const { diagnosis } = await import('../src/agent.ts');
   const message = diagnosis('connection refused');
   assert.match(message, /\bN01\b/);
   let failures = 0;
@@ -649,8 +645,8 @@ test('Retry repeats N01 network failures exactly once without repeating successf
 });
 
 test('a nested project uses its own sources, tests, branch and runner', async () => {
-  const { openProject, projectSource } = await import('./project.ts');
-  const { guidedDevelopment } = await import('./developer.ts');
+  const { openProject, projectSource } = await import('../src/project.ts');
+  const { guidedDevelopment } = await import('../src/developer.ts');
   const { mkdir, writeFile, symlink, readFile, realpath } = await import('node:fs/promises');
   const { join } = await import('node:path');
   await withProject(async (dir, git) => {
@@ -659,7 +655,7 @@ test('a nested project uses its own sources, tests, branch and runner', async ()
     await writeFile(join(cwd, 'math.mjs'), 'export const sum = (a,b) => a-b;\n');
     await writeFile(join(cwd, '.env.js'), 'PRIVATE');
     await writeFile(join(cwd, 'package.json'), '{"scripts":{"test":"node --test"}}');
-    if (process.platform !== 'win32') await symlink('../prompt.ts', join(cwd, 'link.js'));
+    if (process.platform !== 'win32') await symlink('../src/prompt.ts', join(cwd, 'link.js'));
     await git('add', '.');
     await git('commit', '-m', 'Nested fixture');
     const project = await openProject(cwd);
@@ -704,8 +700,8 @@ test('a nested project uses its own sources, tests, branch and runner', async ()
 });
 
 test('Python project repairs only its implementation and rolls back both files', async () => {
-  const { openProject } = await import('./project.ts');
-  const { develop } = await import('./developer.ts');
+  const { openProject } = await import('../src/project.ts');
+  const { develop } = await import('../src/developer.ts');
   const { mkdir, writeFile, readFile } = await import('node:fs/promises');
   const { join } = await import('node:path');
   await withProject(async (dir, git) => {
@@ -769,7 +765,7 @@ test('chat announces delegation before completion and replaces the streaming dra
   const { execFile } = await import('node:child_process');
   const { promisify, stripVTControlCharacters } = await import('node:util');
   const { stderr } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
-    import { chat } from './tui.ts';
+    import { chat } from './src/tui.ts';
     process.stdin.setRawMode = () => {};
     Object.assign(process.stderr, { columns: 90, rows: 30 });
     const draw = () => process.stderr.emit('resize');
@@ -796,7 +792,7 @@ test('chat announces delegation before completion and replaces the streaming dra
 
 test('Atlas reuses stdio, separates threads and streams again after cancellation',
   { skip: process.platform === 'win32', timeout: 10000 }, async () => {
-    const { liveAtlas } = await import('./atlas.ts');
+    const { liveAtlas } = await import('../src/atlas.ts');
     const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
@@ -841,7 +837,7 @@ test('F3 keeps selected slots and masks the remote password', async () => {
   const { promisify } = await import('node:util');
   const { stderr } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
-    import { selectTeam, remotePrompt } from './tui.ts';
+    import { selectTeam, remotePrompt } from './src/tui.ts';
     process.stdin.setRawMode = () => {};
     Object.defineProperty(process.stdin, 'isTTY', { value: true });
     Object.assign(process.stderr, { columns: 80, rows: 24, isTTY: true });
@@ -869,7 +865,7 @@ test('F3 keeps selected slots and masks the remote password', async () => {
 });
 
 test('inspect tracked and untracked Python modules without widening edit access', async () => {
-  const { inspectSources, openProject, projectSource, rankedPaths } = await import('./project.ts');
+  const { inspectSources, openProject, projectSource, rankedPaths } = await import('../src/project.ts');
   const { mkdir, writeFile, symlink } = await import('node:fs/promises');
   const { join } = await import('node:path');
   await withProject(async (dir, git) => {
@@ -888,7 +884,7 @@ test('inspect tracked and untracked Python modules without widening edit access'
     await write('.env.py', 'PRIVATE');
     await write('invalid.py', 'binary\0');
     await write('large.py', 'x'.repeat(150000));
-    if (process.platform !== 'win32') await symlink('../test.ts', join(cwd, 'link.py'));
+    if (process.platform !== 'win32') await symlink('../tests/test.ts', join(cwd, 'link.py'));
     const project = await openProject(cwd);
     assert.deepEqual(project.files, ['driving/car.py']);
     assert.ok(project.readable.includes('driving/engine/training.py'));
@@ -908,7 +904,7 @@ test('inspect tracked and untracked Python modules without widening edit access'
 });
 
 test('read-only indexing outside a repository respects ignore rules and leaves no .git folder', async () => {
-  const { openProject } = await import('./project.ts');
+  const { openProject } = await import('../src/project.ts');
   const { mkdtemp, writeFile, readdir, rm } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
   const dir = await mkdtemp(tmpdir() + '/af-nogit-');
