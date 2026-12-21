@@ -114,13 +114,13 @@ function listen(ip: string, slots: number, execute: Execute, port: number, inter
       socket.once('close', () => {
         for (const task of active.values()) task.abort();
       });
-      receive(socket, 40000, (id, frame) => {
+      receive(socket, 1000000, (id, frame) => {
         if ('cancel' in frame && frame.cancel === true && !('task' in frame)) {
           active.get(id)?.abort();
           return;
         }
         if (id >= slots || active.has(id) || !('task' in frame)) throw new Error();
-        const task = bounded(frame.task, 6000);
+        const task = bounded(frame.task, 160000);
         const controller = new AbortController();
         active.set(id, controller);
         console.error(`Codex #${id + 1} · starting`);
@@ -153,7 +153,7 @@ function listen(ip: string, slots: number, execute: Execute, port: number, inter
           active.delete(id);
         });
       });
-      socket.write(JSON.stringify({ id: 0, slots, feedback: true, cancel: true }) + '\n');
+      socket.write(JSON.stringify({ id: 0, slots, feedback: true, cancel: true, largeTasks: true }) + '\n');
     });
   });
   return { ready, closed, available: () => !taken, close: () => server.close() };
@@ -194,7 +194,7 @@ async function open(ip: string, port: number, key: Buffer, expected?: number, hi
     // Only the authenticated DHE-PSK cipher is allowed, without X.509 certificates.
     checkServerIdentity: () => undefined,
   });
-  let live = false, canCancel = false;
+  let live = false, canCancel = false, largeTasks = false;
   const pending = new Map<number, { feedback?: (event: Signal) => void; resolve: (value: string) => void; reject: (error: Error) => void }>();
   const timer = setTimeout(() => socket.destroy(), 10000);
   await new Promise<void>((resolve, reject) => {
@@ -209,6 +209,7 @@ async function open(ip: string, port: number, key: Buffer, expected?: number, hi
         if (!('slots' in frame) || typeof frame.slots !== 'number' || !Number.isInteger(frame.slots) ||
             frame.slots < 1 || frame.slots > 4 || (expected !== undefined && frame.slots !== expected)) throw new Error();
         slots = frame.slots;
+        largeTasks = 'largeTasks' in frame && frame.largeTasks === true;
         canCancel = 'cancel' in frame && frame.cancel === true;
         live = 'feedback' in frame && frame.feedback === true;
         confirmed = true;
@@ -259,7 +260,7 @@ async function open(ip: string, port: number, key: Buffer, expected?: number, hi
       socket.write(JSON.stringify({ id, task, feedback: live && !!feedback }) + '\n');
     });
   }
-  return { slots, worker, live, canCancel, connected: () => !socket.destroyed, close: () => socket.destroy() };
+  return { slots, worker, live, canCancel, largeTasks, connected: () => !socket.destroyed, close: () => socket.destroy() };
 }
 
 // One session per host. The support service writes a private file outside the release.

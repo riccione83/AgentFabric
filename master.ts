@@ -157,7 +157,7 @@ async function interactive(atlas: Call, visual: boolean) {
             focus = choices.length;
             for (let id = 0; id < connection.slots; id++) {
               const member = { label: 'codex@' + address + ' #' + (id + 1), execute: connection.worker(id),
-                connected: connection.connected, live: connection.live, canCancel: connection.canCancel };
+                largeTasks: connection.largeTasks, connected: connection.connected, live: connection.live, canCancel: connection.canCancel };
               choices.push(member);
               remote.push(member);
             }
@@ -195,7 +195,7 @@ async function interactive(atlas: Call, visual: boolean) {
           connections.set(ip, connection);
         }
         team.push({ label: choice.label, execute: connection.worker(choice.id),
-          connected: connection.connected, live: connection.live, canCancel: connection.canCancel });
+          largeTasks: connection.largeTasks, connected: connection.connected, live: connection.live, canCancel: connection.canCancel });
       }
       break;
     }
@@ -236,7 +236,7 @@ try {
       'agentfabric --plain   Plain chat only\nagentfabric "goal" [codex,claude]   Single chat turn');
   } else if (goal === '--project') {
     const project = await openProject(process.cwd());
-    console.log(JSON.stringify({ directory: project.cwd, root: project.root, files: project.files.length,
+    console.log(JSON.stringify({ directory: project.cwd, root: project.root, files: project.files.length, readable: project.readable.length,
       tests: self ? ['node', '--test', 'test.ts'] : project.runner, testDir: project.testDir }, null, 2));
   } else if (extra !== undefined) throw new Error('Usage: agentfabric "goal" [codex,claude,codex@lab]');
   else if (goal === undefined || goal === '--plain') {

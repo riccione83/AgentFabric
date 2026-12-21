@@ -137,6 +137,9 @@ test('remote pairing rejects wrong passwords and authenticates independent multi
     const one = await pairRemote(address, a);
     try {
       assert.equal(one.slots, 2);
+      assert.equal(one.largeTasks, true);
+      const payload = JSON.stringify({ path: 'car.py', text: 'print(1)\n'.repeat(1200) });
+      assert.equal(await one.worker(0)(payload), payload);
       assert.equal(one.canCancel, true);
       const second = await serveRemote(ip, 1, b, async task => task, 0);
       try {

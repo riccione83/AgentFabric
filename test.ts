@@ -867,3 +867,98 @@ test('F3 keeps selected slots and masks the remote password', async () => {
   assert.match(stderr, /•{17}/);
   assert.doesNotMatch(stderr, /secretFixture/);
 });
+
+test('inspect tracked and untracked Python modules without widening edit access', async () => {
+  const { inspectSources, openProject, projectSource, rankedPaths } = await import('./project.ts');
+  const { mkdir, writeFile, symlink } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  await withProject(async (dir, git) => {
+    const cwd = join(dir, 'driving');
+    await mkdir(cwd);
+    const write = (file: string, body: string) => writeFile(join(cwd, file), body);
+    await write('car.py', 'from engine.training import learn');
+    await write('.gitignore', 'ignored.py\n');
+    await git('add', 'driving');
+    await git('commit', '-m', 'Track only car.py');
+    await mkdir(join(cwd, 'engine'));
+    await write('engine/training.py', 'def learn(): pass');
+    await write('README.md', 'Driving simulator');
+    await write('ignored.py', 'PRIVATE');
+    await write('credentials.py', 'PRIVATE');
+    await write('.env.py', 'PRIVATE');
+    await write('invalid.py', 'binary\0');
+    await write('large.py', 'x'.repeat(150000));
+    if (process.platform !== 'win32') await symlink('../test.ts', join(cwd, 'link.py'));
+    const project = await openProject(cwd);
+    assert.deepEqual(project.files, ['driving/car.py']);
+    assert.ok(project.readable.includes('driving/engine/training.py'));
+    assert.ok(project.readable.includes('driving/README.md'));
+    assert.ok(!project.readable.some(path => /ignored|credentials|\.env/.test(path)));
+    await assert.rejects(projectSource(project, 'driving/engine/training.py'));
+    await assert.rejects(inspectSources(project, ['test.ts']));
+    const result = await inspectSources(project, [...project.readable, 'driving/car.py']);
+    assert.equal(result.files.length, 4);
+    assert.ok(result.files.find(file => file.path.endsWith('large.py'))?.excerpt);
+    assert.ok(result.skipped.includes('driving/invalid.py'));
+    assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
+    const inventory = [...Array.from({ length: 450 }, (_, i) => 'file' + i + '.py'), ...project.readable];
+    assert.equal(rankedPaths(inventory, 'Check training.py', new Set())[0], 'driving/engine/training.py');
+    assert.ok(!rankedPaths(inventory, 'other files', new Set(inventory.slice(0, 400))).slice(0, 24).includes('file1.py'));
+  });
+});
+
+test('read-only indexing outside a repository respects ignore rules and leaves no .git folder', async () => {
+  const { openProject } = await import('./project.ts');
+  const { mkdtemp, writeFile, readdir, rm } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const dir = await mkdtemp(tmpdir() + '/af-nogit-');
+  try {
+    await writeFile(dir + '/.gitignore', 'ignore.py\n');
+    await writeFile(dir + '/ignore.py', 'private');
+    await writeFile(dir + '/car.py', 'print(1)');
+    const project = await openProject(dir);
+    assert.deepEqual(project.files, []);
+    assert.deepEqual(project.readable, ['car.py']);
+    assert.ok(!(await readdir(dir)).includes('.git'));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('project inspection passes context and dispatches only approved files in parallel', async () => {
+  const files = [{ path: 'car.py', text: 'CAR_BODY', excerpt: false },
+    { path: 'net.py', text: 'NET_BODY', excerpt: false }];
+  const assignments = files.map(({ path }, i) => ({ slot: i + 1, name: i ? undefined : 'codex@localhost', files: [path], task: 'review' }));
+  const run = async (approve: boolean, plans: unknown, read = true, mentioned: string[] = []) => {
+    let calls = 0, started = 0, approved = false;
+    const result = await orchestrate('controlla gli altri file', async prompt => {
+      if (++calls === 1) return mentioned.length ? JSON.stringify(assignments) : '{"mode":"inspect","files":[]}';
+      assert.match(prompt, /previous question/);
+      assert.match(prompt, /CAR_BODY.*NET_BODY/);
+      if (calls === 2) return JSON.stringify(plans);
+      assert.match(prompt, /review0.*review1/);
+      return 'combined';
+    }, files.map((file, i) => async task => {
+      assert.ok(approved);
+      started++;
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(started, 2);
+      assert.ok(task.includes(file.text));
+      assert.ok(!task.includes(files[1 - i].text));
+      return 'review' + i;
+    }), (_, __, ___, task) => assert.doesNotMatch(task ?? '', /_BODY/), {
+      history: 'previous question', labels: ['codex', 'remote'], projectFiles: ['car.py'], readableCount: 2,
+      mentionedFiles: mentioned,
+      onInspect: async paths => { assert.deepEqual(paths, mentioned); return read ? { files, skipped: [] } : undefined; },
+      approveWorkers: async detail => {
+        assert.match(detail, /codex.*car.py.*remote.*net.py/s);
+        return approved = approve;
+      },
+    });
+    assert.equal(started, approve && read ? 2 : 0);
+    return result;
+  };
+  assert.equal(await run(true, assignments), 'combined');
+  assert.equal(await run(true, assignments, true, ['car.py', 'net.py']), 'combined');
+  assert.match(await run(false, assignments), /No files sent/);
+  assert.match(await run(true, assignments, false), /No source shared/);
+  await assert.rejects(run(true, [{ ...assignments[0], files: ['../other.py'] }]), /unapproved/);
+});
