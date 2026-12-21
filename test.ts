@@ -1,7 +1,7 @@
 import { basename } from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { diagnosis, isolatedArgs, run } from './agent.ts';
+import { diagnosis, execArgs, isolatedArgs, run } from './agent.ts';
 import { delegation, orchestrate, selection, targets, workerCommand } from './fabric.ts';
 
 test('validate assignments without accepting model-supplied commands', () => {
@@ -121,6 +121,40 @@ test('wait for remaining workers after a failure', async () => {
 test('preserve selection order and reject invalid or repeated slots', () => {
   assert.deepEqual(selection('3, 1', 5), [2, 0]);
   for (const input of ['', '1,1', '0', '6', '1,2,3,4,5', '-1']) assert.throws(() => selection(input, 5));
+});
+
+test('Atlas replies directly in one call with or without available workers', async () => {
+  for (const labels of [[], ['codex', 'claude']]) {
+    let calls = 0;
+    const events: string[] = [];
+    const answer = await orchestrate('Ciao', async prompt => {
+      calls++;
+      assert.match(prompt, /"mode":"direct"/);
+      assert.match(prompt, /Ciao/);
+      return '{"mode":"direct","answer":"Ciao!"}';
+    }, labels.map(() => async () => assert.fail('unexpected delegation')),
+    (index, phase) => events.push(index + ' ' + phase), { labels, history: '' });
+    assert.equal(answer, 'Ciao!');
+    assert.equal(calls, 1);
+    assert.deepEqual(events, ['0 planning', '0 completed']);
+  }
+});
+
+test('Atlas rejects malformed direct answers and cannot bypass an explicit CLI team', async () => {
+  const worker = async () => assert.fail('unexpected delegation');
+  for (const answer of [undefined, 1, ' ', 'x'.repeat(32001)]) {
+    await assert.rejects(orchestrate('Hi', async () => JSON.stringify({ mode: 'direct', answer }),
+      [worker], () => {}, { labels: ['codex'], history: '' }), /Empty or oversized/);
+  }
+  await assert.rejects(orchestrate('Hi', async () => '{"mode":"direct","answer":"Hi"}',
+    [worker], () => {}), /Incomplete assignment/);
+});
+
+test('Atlas model selection leaves worker arguments unchanged', () => {
+  const original = execArgs();
+  assert.deepEqual(execArgs('gpt-6.2-sol'), [...original, '--model', 'gpt-6.2-sol']);
+  assert.deepEqual(execArgs(), original);
+  for (const invalid of ['', '--help', 'two words']) assert.throws(() => execArgs(invalid), /Invalid Atlas model/);
 });
 
 test('chat uses the assigned slot and passes context', async () => {
@@ -497,7 +531,7 @@ test('chat synthesizes available replies without forwarding internal failures', 
     assert.doesNotMatch(prompt, /PRIVATE/);
     const data = JSON.parse(prompt.split('\n').at(-1)!);
     assert.deepEqual(data.missing, [{ name: 'A', task: 'x' }]);
-    assert.deepEqual(data.answers, [{ name: 'B', task: 'y', answer: 'ok' }]);
+    assert.deepEqual(data.answers, [{ name: 'B', task: 'y', answer: 'ok', worker: 'one' }]);
     return 'partial';
   }, [async () => 'ok', async () => { throw new Error('PRIVATE'); }], () => {}, { labels: ['one','two'], history: '' });
   assert.equal(answer, 'partial');

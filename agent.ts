@@ -165,9 +165,10 @@ export async function probe(provider: 'codex' | 'claude') {
   return codex(['exec', '--help'], '');
 }
 
-function execArgs() {
+export function execArgs(model?: string) {
+  if (model !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(model)) throw new Error('Invalid Atlas model.');
   return ['exec', '--ephemeral', ...(process.platform === 'win32' ? [] : ['--ignore-user-config']),
-    '--skip-git-repo-check', '--sandbox', 'read-only', '--color', 'never'];
+    '--skip-git-repo-check', '--sandbox', 'read-only', '--color', 'never', ...(model ? ['--model', model] : [])];
 }
 
 export type Check = { version: string; login: string; step: 'version' | 'login' | 'request' };
@@ -181,6 +182,11 @@ export async function checkCodex(progress?: (check: Check) => void) {
   progress?.({ version, login, step: 'request' });
   console.error(`Local credentials: ${login}. Testing request…`);
   await codex([...execArgs(), '--json', '-'], 'Reply only with OK. Do not use tools.', 'check');
+}
+
+export function coordinator(model?: string) {
+  const args = [...execArgs(model), '-'];
+  return (prompt: string, feedback?: ProcessFeedback, signal?: AbortSignal) => codex(args, prompt, 'text', feedback, signal);
 }
 
 export function agent(provider: string, prompt: string, feedback?: ProcessFeedback, signal?: AbortSignal) {

@@ -2,7 +2,7 @@
 
 **Coordinate Codex and Claude from one terminal, locally or across a private LAN.**
 
-Give Atlas a goal, choose up to four worker slots, and watch the assignments run in parallel. Atlas uses your local Codex CLI to plan the work, compare the replies, and write one answer in the language of your request.
+Give Atlas a goal, optionally select up to four worker slots, and watch the assignments run in parallel. Atlas uses your local Codex CLI to plan the work, compare the replies, and write one answer in the language of your request.
 
 [Quick start](#quick-start) · [Controls](#terminal-controls) · [Windows workers](#windows-workers) · [Code review](#assisted-code-changes) · [Development](#development)
 
@@ -51,6 +51,7 @@ AgentFabric looks for a test command from the current directory up to the Git ro
 ```mermaid
 flowchart LR
     U[Terminal] --> A[Atlas · local Codex]
+    A --> R[Final answer]
     A --> P{Assign tasks}
     P --> C[Local Codex]
     P --> H[Local Claude]
@@ -58,10 +59,14 @@ flowchart LR
     C --> S[Atlas · synthesis]
     H --> S
     W --> S
-    S --> R[Final answer]
+    S --> R
 ```
 
-In chat, Atlas can use a subset of the selected slots. In a single run, Atlas assigns one task to every requested slot. Multiple slots can use the same provider. A successful turn with *N* assignments makes *N + 2* model calls, including planning and synthesis.
+Atlas answers directly by default. Greetings, ordinary questions and follow-ups take one model call when answered directly. Selected workers are available on demand. Ask for a specific worker or a second opinion to request delegation. Press **Enter** without selecting anyone for an Atlas-only session. Guided edits still need two local agents.
+
+To choose a GPT model for Atlas, launch `agentfabric --atlas-model <id>` using a model available to your local Codex CLI. Put this option first. It applies to planning, direct replies, source inspection and synthesis. Workers keep their own defaults. An unavailable model raises an error.
+
+A delegated turn with *N* assignments normally makes *N + 2* calls including planning and synthesis. A single run with an explicit worker list requires one task per listed slot.
 
 Each provider call has a five-minute deadline. SSH and LAN requests allow another 30 seconds. Atlas waits for all workers. In chat, if at least one reply arrives, Atlas synthesizes the available answers and is instructed to disclose missing contributions. Single runs require every reply. If all workers fail, Atlas reports their errors by name and skips synthesis.
 
@@ -168,7 +173,7 @@ Use `/status` to see the current branch and working tree. Keep the session open 
 npm start -- --plain
 ```
 
-**Single run** writes the final answer to stdout and status to stderr. Use a comma-separated list without spaces. Omitting the list selects one local Codex worker.
+**Single run** writes the final answer to stdout and status to stderr. Use a comma-separated list without spaces. Omitting the list lets Atlas answer directly or call a local Codex worker as needed.
 
 ```sh
 npm start -- "Plan a release. Cover testing, rollout, documentation and rollback." codex,claude,codex,claude

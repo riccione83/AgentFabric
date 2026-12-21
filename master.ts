@@ -8,17 +8,18 @@ import { stripVTControlCharacters as clean } from 'node:util';
 import { createInterface } from 'node:readline/promises';
 import { pair, takeSession } from './lan.ts';
 import { discover, type NodeInfo } from './discovery.ts';
-import { agent, collaborate, run, probe, workerTimeout } from './agent.ts';
-import { orchestrate, selection, targets, type Phase } from './fabric.ts';
+import { agent, coordinator, collaborate, run, probe, workerTimeout } from './agent.ts';
+import { orchestrate, selection, targets, type Call, type Phase } from './fabric.ts';
 
 const args = process.argv.slice(2);
+const model = args[0] === '--atlas-model' ? args.splice(0, 2)[1] ?? '' : undefined;
 const override = args[0] === '--test-command' ? args.slice(1) : [];
 const [goal, spec = 'codex', host, extra] = override.length ? [] : args;
 const self = process.cwd() === resolve(fileURLToPath(new URL('.', import.meta.url)));
 const out = process.stderr;
 
 function dashboard(labels: string[]) {
-  const rows = ['codex', ...labels].map((label, i) => ({
+  const rows = [model ?? 'codex', ...labels].map((label, i) => ({
     label, name: i ? 'Worker ' + i : 'Atlas', phase: 'waiting', start: Date.now(), end: 0, task: '',
   }));
   let drawn = false;
@@ -63,11 +64,11 @@ function dashboard(labels: string[]) {
 
 
 
-async function ask(question: string, team: Member[], history?: string) {
+async function ask(atlas: Call, question: string, team: Member[], history?: string) {
   const labels = team.map(item => item.label);
   const status = dashboard(labels);
   try {
-    const answer = await orchestrate(question, prompt => agent('codex', prompt),
+    const answer = await orchestrate(question, atlas,
       team.map(item => item.execute), status.update, history === undefined ? undefined : { labels, history });
     console.error('\nAtlas · final answer');
     console.log(clean(answer));
@@ -113,14 +114,14 @@ function report(error: unknown) {
   console.error(clean(error instanceof Error ? error.message : 'Assignment failed.'));
 }
 
-async function interactive(visual: boolean) {
+async function interactive(atlas: Call, visual: boolean) {
   const terminal = visual ? undefined : createInterface({ input: process.stdin, output: out, historySize: 0 });
   const connections = new Map<string, Awaited<ReturnType<typeof pair>>>();
   terminal?.on('SIGINT', () => terminal.close());
   try {
     let choices = await scan(visual);
     const team: Member[] = [];
-    while (!team.length) {
+    while (true) {
       let ids: number[];
       if (!terminal) {
         const picked = await selectTeam(choices.map(c => c.label));
@@ -128,9 +129,10 @@ async function interactive(visual: boolean) {
         if (picked === 'scan') { choices = await scan(visual); continue; }
         ids = picked;
       } else {
-        const input = (await terminal.question('Slots (e.g. 1,2) · /scan · /exit > ')).trim();
+        const input = (await terminal.question('Slots (Enter for Atlas alone) · /scan · /exit > ')).trim();
         if (input === '/exit') return;
         if (input === '/scan') { choices = await scan(visual); continue; }
+        if (!input) break;
         try { ids = selection(input, choices.length); } catch (error) { report(error); continue; }
       }
       for (const index of ids) {
@@ -149,12 +151,13 @@ async function interactive(visual: boolean) {
         team.push({ label: choice.label, execute: connection.worker(choice.id),
           connected: connection.connected, live: connection.live, canCancel: connection.canCancel });
       }
+      break;
     }
     if (!terminal) {
       const project = self ? undefined : await openProject(process.cwd(), override);
-      return await chat(team, (prompt, _, signal) => agent('codex', prompt, undefined, signal), project);
+      return await chat(team, atlas, project, model);
     }
-    const summary = 'Team · ' + team.map(m => m.label).join(', ');
+    const summary = 'Atlas · ' + (model ?? 'codex') + ' · Workers · ' + team.map(m => m.label).join(', ');
     console.error(summary + '\n/team · /paste · /reset · /exit');
     let history = '';
     while (true) {
@@ -164,7 +167,7 @@ async function interactive(visual: boolean) {
       if (question === '/team') { console.error(summary); continue; }
       if (question === '/reset') { history = ''; console.error('Context cleared.'); continue; }
       try {
-        const answer = await ask(question, team, history);
+        const answer = await ask(atlas, question, team, history);
         history = (history + '\n' + JSON.stringify({ question, answer })).slice(-8000);
       } catch (error) { report(error); }
     }
@@ -175,9 +178,11 @@ async function interactive(visual: boolean) {
 }
 
 try {
+  const atlas = coordinator(model);
   if (goal === '--test-command') throw new Error('Specify a test executable and optional arguments.');
   if (goal === '--help' || goal === '-h') {
     console.log('agentfabric   Interactive chat in the current folder\n' +
+      'agentfabric --atlas-model <id>   Select the coordinator model only (place first)\n' +
       'agentfabric --project   Show project and test command offline\n' +
       'agentfabric --test-command <program> [args]   Use this test command in interactive mode\n' +
       'agentfabric --plain   Plain chat only\nagentfabric "goal" [codex,claude]   Single chat turn');
@@ -187,8 +192,8 @@ try {
       tests: self ? ['node', '--test', 'test.ts'] : project.runner, testDir: project.testDir }, null, 2));
   } else if (extra !== undefined) throw new Error('Usage: agentfabric "goal" [codex,claude,codex@lab]');
   else if (goal === undefined || goal === '--plain') {
-    await interactive(!goal && !!process.stdin.isTTY && !!out.isTTY && process.env.TERM !== 'dumb');
-  } else await ask(goal, localTeam(spec, host));
+    await interactive(atlas, !goal && !!process.stdin.isTTY && !!out.isTTY && process.env.TERM !== 'dumb');
+  } else await ask(atlas, goal, localTeam(spec, host), args.length === 1 ? '' : undefined);
 } catch (error) {
   report(error);
   process.exitCode = 1;

@@ -134,7 +134,7 @@ export function selectTeam(labels: string[]) {
     }
     while (rows.length < height - 4) rows.push('');
     rows.push('  ' + mint(selected.length + '/4 selected') + '    ' + gold(hint), dim('─'.repeat(width)),
-      '  ↑ ↓  Move    Space  Toggle    ↵  Chat', dim('  ' + (labels.length <= 4 ? 'A  All    ' : '') + 'F4  Scan    F10  Exit'));
+      '  ↑ ↓  Move    Space  Toggle    ↵  Chat / solo', dim('  ' + (labels.length <= 4 ? 'A  All    ' : '') + 'F4  Scan    F10  Exit'));
     return rows;
   }, (key, _, finish) => {
     hint = '';
@@ -148,10 +148,7 @@ export function selectTeam(labels: string[]) {
       if (next === selected) hint = 'Up to four slots';
       selected = next;
     }
-    if (key.name === 'return') {
-      if (selected.length) return finish(selected);
-      hint = 'Press Space to select';
-    }
+    if (key.name === 'return') return finish(selected);
   });
 }
 
@@ -180,7 +177,7 @@ export function activity(row: Row, now: number) {
   return phase + elapsed + signal;
 }
 
-export function chat(team: Member[], master: Call, project?: Project) {
+export function chat(team: Member[], master: Call, project?: Project, model = 'Codex@localhost') {
   let messages: Message[] = [], history = '', draft = '', notice = '';
   let cursor = 0, scroll = 0, page = 5, synthesis = 0;
   let busy = false, details = false, paste = false, manual = false;
@@ -416,7 +413,7 @@ export function chat(team: Member[], master: Call, project?: Project) {
     const compact = height < 7 + workers.length * 3;
     const clip = (s: string, limit: number) => wrap(clean(s).replace(/\s+/g, ' '), limit)[0];
     lines.push('  ' + gold(running + ' running') + mint('  ' + completed + ' completed') + red('  ' + failed + ' failed'),
-      '  ' + purple('Atlas') + dim('  Codex@localhost  ') + activity(rows[0], now));
+      '  ' + purple('Atlas') + dim('  ' + model + '  ') + activity(rows[0], now));
     workers.forEach((row, i) => {
       const member = team[i];
       const online = member.connected?.() ?? true;
@@ -438,7 +435,7 @@ export function chat(team: Member[], master: Call, project?: Project) {
     if (radar) return renderRadar(width, height);
     const lines = header(details ? 'Contributions' : 'Chat', width);
     const online = team.filter(member => member.connected?.() ?? true).length;
-    if (width >= 64) lines[0] += dim('     ·     ') + mint(online + '/' + team.length + ' available');
+    if (width >= 64) lines[0] += dim('     ·     ') + mint(team.length ? online + '/' + team.length + ' available' : 'Atlas solo');
     const now = Date.now();
     const assigned = rows.slice(1).filter(r => r.started !== undefined);
     const count = assigned.filter(r => r.phase === 'completed').length;
