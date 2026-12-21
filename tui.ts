@@ -1,5 +1,6 @@
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
+import { endpoint, validPassword } from './lan.ts';
 import { openProject, projectSource, type Project } from './project.ts';
 import { improve } from './improve.ts';
 import { develop, gitStatus, guidedDevelopment, type Approval } from './developer.ts';
@@ -109,16 +110,14 @@ export function selectAll(selected: number[], size: number) {
   return selected.length === size ? [] : Array.from({ length: size }, (_, i) => i);
 }
 
-export function selectTeam(labels: string[]) {
-  let focus = 0, selected: number[] = [];
-  let hint = '';
-  return screen<number[] | 'scan' | 'exit'>((width, height) => {
+export function selectTeam(labels: string[], selected: number[] = [], hint = '', focus = 0) {
+  return screen<number[] | 'scan' | 'exit' | { add: number[] }>((width, height) => {
     const count = height - 10;
     const first = Math.max(0, focus - count + 1);
     const rows = header('Team', width);
     const nodes = new Set(labels.filter(s => !s.endsWith('@localhost')).map(s => s.split('@')[1].split(' ')[0]));
     rows.push('', '  Choose workers for Atlas',
-      dim('  ' + (nodes.size ? nodes.size + ' LAN nodes found' : 'No LAN nodes') + '   ·   ' + labels.length + ' slots available'), '');
+      dim('  ' + (nodes.size ? nodes.size + ' network nodes' : 'No network nodes') + '   ·   ' + labels.length + ' slots available'), '');
     labels.slice(first, first + count).forEach((label, i) => {
       const index = first + i;
       const [provider, host] = label.split('@');
@@ -126,7 +125,7 @@ export function selectTeam(labels: string[]) {
       const active = focus === index;
       rows.push((active ? mint('  ❯ ') : '    ') + (order >= 0 ? mint('[' + (order + 1) + '] ') : dim('[ ] ')) +
         (active ? mint(provider.padEnd(9)) : provider.padEnd(9)) +
-        (host === 'localhost' ? 'This machine' : host).padEnd(21) + dim(host === 'localhost' ? 'local' : 'LAN'));
+        (host === 'localhost' ? 'This machine' : host).padEnd(21) + dim(host === 'localhost' ? 'local' : host.includes(':') ? 'remote' : 'LAN'));
     });
     if (labels.length < count - 2) {
       rows.push('', dim('  ' + '─'.repeat(Math.min(48, width - 4))),
@@ -134,11 +133,12 @@ export function selectTeam(labels: string[]) {
     }
     while (rows.length < height - 4) rows.push('');
     rows.push('  ' + mint(selected.length + '/4 selected') + '    ' + gold(hint), dim('─'.repeat(width)),
-      '  ↑ ↓  Move    Space  Toggle    ↵  Chat / solo', dim('  ' + (labels.length <= 4 ? 'A  All    ' : '') + 'F4  Scan    F10  Exit'));
+      '  ↑ ↓  Move    Space  Toggle    ↵  Chat / solo', dim('  ' + (labels.length <= 4 ? 'A  All    ' : '') + 'F3 Add remote   F4 Scan   F10 Exit'));
     return rows;
   }, (key, _, finish) => {
     hint = '';
     if (key.name === 'escape' || key.name === 'f10') return finish('exit');
+    if (key.name === 'f3') return finish({ add: selected });
     if (key.name === 'r' || key.name === 'f4') return finish('scan');
     if (key.name === 'up') focus = (focus + labels.length - 1) % labels.length;
     if (key.name === 'down') focus = (focus + 1) % labels.length;
@@ -149,6 +149,43 @@ export function selectTeam(labels: string[]) {
       selected = next;
     }
     if (key.name === 'return') return finish(selected);
+  });
+}
+
+export function remotePrompt(bind?: string) {
+  if (!input.isTTY || !output.isTTY) throw new Error('Use an interactive terminal for remote pairing.');
+  let address = bind ?? '', password = '', secret = false, hint = '';
+  return screen<{ address: string; password: string } | undefined>(width => [
+    ...header(bind ? 'Remote worker' : 'Add remote', width), '',
+    bind ? '  Local IPv4 to listen on · edit if needed' : '  Worker IPv4 or IPv4:port · default 7483',
+    '  ' + address + (secret ? '' : mint('▌')), '',
+    secret ? '  Shared password · 16–128 characters' : '  Use a trusted, reachable address.',
+    secret ? '  ' + '•'.repeat(Math.min(password.length, width - 4)) + mint('▌') : '',
+    '', gold('  ' + hint), '', dim('  Enter  Continue    Esc  Cancel'),
+  ], (key, text, finish) => {
+    hint = '';
+    if (key.name === 'escape') return finish(undefined);
+    if (key.name === 'return') {
+      if (!secret) {
+        try {
+          const { ip, port } = endpoint(address);
+          address = ip + ':' + port;
+          secret = true;
+        } catch { hint = 'Enter IPv4 or IPv4:port.'; }
+      } else if (validPassword(password)) return finish({ address, password });
+      else hint = 'Use 16–128 characters.';
+      return;
+    }
+    if (key.name === 'backspace' || (key.ctrl && key.name === 'u')) {
+      const erase = (value: string) => key.ctrl ? '' : [...value].slice(0, -1).join('');
+      if (secret) password = erase(password);
+      else address = erase(address);
+      return;
+    }
+    if (!text || /[\x00-\x1f\x7f]/.test(text)) return;
+    if (!secret && /^[0-9.:]+$/.test(text)) address = (address + text).slice(0, 22);
+    else if (!secret) hint = 'Only IPv4 and port numbers.';
+    if (secret) password = (password + text).slice(0, 129);
   });
 }
 

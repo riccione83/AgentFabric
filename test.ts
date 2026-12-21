@@ -835,3 +835,35 @@ test('Atlas reuses stdio, separates threads and streams again after cancellation
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+test('F3 keeps selected slots and masks the remote password', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { stderr } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { selectTeam, remotePrompt } from './tui.ts';
+    process.stdin.setRawMode = () => {};
+    Object.defineProperty(process.stdin, 'isTTY', { value: true });
+    Object.assign(process.stderr, { columns: 80, rows: 24, isTTY: true });
+    const press = (name, text = '') => process.stdin.emit('keypress', text, { name });
+    const picker = selectTeam(['codex@localhost']);
+    press('space');
+    press('f3');
+    assert.deepEqual(await picker, { add: [0] });
+    const prompt = remotePrompt();
+    press('1', '192.0.2.1');
+    press('return');
+    press('a', 'secretFixture');
+    press('return');
+    process.stderr.emit('resize');
+    press('b', 'More');
+    process.stderr.emit('resize');
+    press('return');
+    const result = await prompt;
+    assert.equal(result.address, '192.0.2.1:7483');
+    assert.equal(result.password.length, 17);
+  `], { timeout: 5000 });
+  assert.match(stderr, /F3 Add remote/);
+  assert.match(stderr, /•{17}/);
+  assert.doesNotMatch(stderr, /secretFixture/);
+});

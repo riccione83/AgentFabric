@@ -5,6 +5,7 @@
   "engines": { "node": ">=22.21" },
   "scripts": {
     "start": "node master.ts",
+    "remote": "node worker.ts --remote",
     "worker": "node worker.ts --serve",
     "test": "node --test test.ts",
     "check": "tsc --noEmit --strict --target es2023 --module nodenext --allowImportingTsExtensions *.ts",

@@ -2,10 +2,25 @@ import { text } from 'node:stream/consumers';
 import { collaborate, bounded, checkCodex, probe } from './agent.ts';
 import { announce, addresses } from './discovery.ts';
 import { shareSession } from './support.ts';
-import { serve } from './lan.ts';
+import { endpoint, serve, serveRemote } from './lan.ts';
 
 try {
-  if (process.argv[2] === '--check-and-serve' || process.argv[2] === '--serve') {
+  if (process.argv[2] === '--remote') {
+    const { remotePrompt } = await import('./tui.ts');
+    await probe('codex');
+    const options = await remotePrompt(addresses()[0] ?? '');
+    if (options) {
+      const { ip, port } = endpoint(options.address);
+      const slots = Number(process.argv[3] ?? 4);
+      const node = await serveRemote(ip, slots, options.password,
+        (task, feedback, signal) => collaborate(task, 'codex', feedback, signal), port);
+      options.password = '';
+      await node.ready;
+      console.error('Remote worker ready · ' + options.address + ' · ' + slots + ' Codex slots · one session');
+      await node.closed;
+      console.error('Session ended.');
+    }
+  } else if (process.argv[2] === '--check-and-serve' || process.argv[2] === '--serve') {
     const slots = Number(process.argv[3] ?? 4);
     const ips = addresses();
     const ip = process.argv[4] ?? ips[0];

@@ -1,12 +1,12 @@
 # AgentFabric
 
-**Coordinate Codex and Claude from one terminal, locally or across a private LAN.**
+**Coordinate Codex and Claude from one terminal, locally, on a LAN or across networks.**
 
 Give Atlas a goal, optionally select up to four worker slots, and watch the assignments run in parallel. Atlas uses your local Codex CLI to plan the work, compare the replies, and write one answer in the language of your request.
 
-[Quick start](#quick-start) · [Controls](#terminal-controls) · [Windows workers](#windows-workers) · [Code review](#assisted-code-changes) · [Development](#development)
+[Quick start](#quick-start) · [Controls](#terminal-controls) · [Remote workers](#remote-workers) · [Windows workers](#windows-workers) · [Code review](#assisted-code-changes) · [Development](#development)
 
-> **Experimental.** Designed for trusted machines on a private network. Each CLI uses its own credentials and may send prompts or source code to its provider. Keep worker ports off the public internet.
+> **Experimental.** Use trusted machines and prefer a private VPN across networks. Each CLI uses its own credentials and may send prompts or source code to its provider. Keep LAN ports private and restrict remote access to trusted controllers.
 
 ## Quick start
 
@@ -81,6 +81,7 @@ The full-screen interface needs at least 48 columns and 15 rows. On macOS, hold 
 | Context | Key or command | Action |
 | --- | --- | --- |
 | Team picker | ↑ / ↓ · Space · Enter | Navigate, toggle slots and confirm in selection order |
+| Team picker | F3 | Connect a remote worker by IPv4 and password |
 | Team picker | A · F4 or R | Toggle all when at most four slots are listed, or rescan |
 | Chat | F1 or `/help` | Show shortcuts |
 | Chat | F2 or `/team` | List selected workers |
@@ -92,9 +93,22 @@ The full-screen interface needs at least 48 columns and 15 rows. On macOS, hold 
 | Chat | `/reset` | Clear messages, context and any pending edit |
 | Idle | F10 or `/exit` | End the session |
 
-**Agent Radar** shows Atlas and each worker, elapsed time, task, connection state and running, completed and failed counts. LAN workers with telemetry also show the age of their last signal. Local availability indicates a configured slot, not a provider health check. Narrow layouts shorten task text. Press F6 to resume typing, or F1 or F2 to open help or the team in chat.
+**Agent Radar** shows Atlas and each worker, elapsed time, task, connection state and running, completed and failed counts. Network workers with telemetry also show the age of their last signal. Local availability indicates a configured slot, not a provider health check. Narrow layouts shorten task text. Press F6 to resume typing, or F1 or F2 to open help or the team in chat.
 
 F5 preserves the draft. Older LAN workers may continue after cancellation. Stopping a request cannot reverse provider charges. The terminal keeps up to 100 messages and passes the last 8,000 characters of turn history to Atlas. AgentFabric keeps chat history in memory. Provider retention policies apply separately.
+
+## Remote workers
+
+Install the same AgentFabric revision on both machines. Each worker needs its own authenticated Codex CLI. A reachable IPv4 address is required. A private VPN between machines is the simplest option when they are behind different routers. AgentFabric does not provide a relay, traverse NAT or change firewall rules.
+
+1. On the worker, run `npm run remote` from its AgentFabric directory in an interactive terminal. The default is four slots. Use `npm run remote -- 2` for two.
+2. Confirm the local interface address or press **Ctrl+U** to replace it with the worker's VPN IPv4. The default port is TCP 7483. To change it, enter `IPv4:port`. Choose a unique random password of 16–128 characters using a password manager. Share it privately with the controller operator.
+3. On the controller, start `agentfabric` and press **F3** in the team picker. Enter the reachable worker address, then the same password. The slots appear after authentication. Repeat **F3** for each additional worker.
+4. Select up to four slots total with **Space** and press **Enter**. Chat, Radar, feedback and cancellation work as on the LAN. Source editing and review remain local. **F4** refreshes the picker and clears slot selection while retaining connected remote workers.
+
+The remote listener is separate from LAN discovery. It binds to the specified interface for one controller session and stops on disconnect or after 30 idle minutes. Start it again to reconnect. The password is masked and never saved by AgentFabric. A preliminary TLS handshake reads a random public salt. Both peers derive a shared key with scrypt and authenticate with TLS 1.2 DHE-PSK. Anyone with the password can impersonate either side or submit tasks using the worker's account. Use a different password for each node. The listener allows eight concurrent connections and limits new TCP connections to 24 per minute, including preliminary handshakes.
+
+For direct public IPv4 access, the worker port must already be reachable from the controller. Restrict ingress to the controller IP. Never expose LAN discovery, LAN pairing or support services. If the ISP uses carrier-grade NAT, prefer the VPN address. IPv6 and hostnames are not supported in the picker.
 
 ## Windows workers
 

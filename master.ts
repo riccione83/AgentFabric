@@ -2,12 +2,12 @@ import { liveAtlas } from './atlas.ts';
 import { openProject } from './project.ts';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { chat, selectTeam, pairingPrompt, type Member } from './tui.ts';
+import { chat, selectTeam, remotePrompt, pairingPrompt, type Member } from './tui.ts';
 import { readPrompt } from './prompt.ts';
 import { cursorTo, moveCursor, clearScreenDown } from 'node:readline';
 import { stripVTControlCharacters as clean } from 'node:util';
 import { createInterface } from 'node:readline/promises';
-import { pair, takeSession } from './lan.ts';
+import { pair, pairRemote, takeSession } from './lan.ts';
 import { discover, type NodeInfo } from './discovery.ts';
 import { agent, coordinator, collaborate, run, probe, workerTimeout } from './agent.ts';
 import { orchestrate, selection, targets, type Call, type Phase } from './fabric.ts';
@@ -122,12 +122,57 @@ async function interactive(atlas: Call, visual: boolean) {
   try {
     let choices = await scan(visual);
     const team: Member[] = [];
+    let remote: Member[] = [];
+    let selected: number[] = [], hint = '', focus = 0;
     while (true) {
       let ids: number[];
       if (!terminal) {
-        const picked = await selectTeam(choices.map(c => c.label));
+        const picked = await selectTeam(choices.map(c => c.label), selected, hint, focus);
+        hint = '';
+        focus = 0;
         if (picked === 'exit') return;
-        if (picked === 'scan') { choices = await scan(visual); continue; }
+        if (picked === 'scan') {
+          remote = remote.filter(member => member.connected?.());
+          for (const [address, connection] of connections) {
+            if (!connection.connected()) connections.delete(address);
+          }
+          choices = [...await scan(visual), ...remote];
+          selected = [];
+          continue;
+        }
+        if (!Array.isArray(picked)) {
+          selected = picked.add;
+          const options = await remotePrompt();
+          if (!options) continue;
+          const { address } = options;
+          const existing = connections.get(address);
+          if (existing) {
+            hint = existing.connected() ? 'Already added' : 'Offline · F4 to refresh';
+            continue;
+          }
+          console.error('Connecting to ' + address + '…');
+          try {
+            const connection = await pairRemote(address, options.password);
+            connections.set(address, connection);
+            focus = choices.length;
+            for (let id = 0; id < connection.slots; id++) {
+              const member = { label: 'codex@' + address + ' #' + (id + 1), execute: connection.worker(id),
+                connected: connection.connected, live: connection.live, canCancel: connection.canCancel };
+              choices.push(member);
+              remote.push(member);
+            }
+            hint = 'Connected · Space to select';
+          } catch { hint = 'Check IP, port and password'; }
+          finally { options.password = ''; }
+          continue;
+        }
+        if (picked.some(id => {
+          const choice = choices[id];
+          return 'execute' in choice && choice.connected?.() === false;
+        })) {
+          hint = 'Offline · F4 to refresh';
+          continue;
+        }
         ids = picked;
       } else {
         const input = (await terminal.question('Slots (Enter for Atlas alone) · /scan · /exit > ')).trim();
