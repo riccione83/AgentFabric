@@ -1,7 +1,7 @@
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
 import { endpoint, validPassword } from './lan.ts';
-import { batchSize, inspectSources, openProject, rankedPaths, type Project } from './project.ts';
+import { inspectionOptions, openProject, type Project } from './project.ts';
 import { improve } from './improve.ts';
 import { develop, gitStatus, guidedDevelopment, type Approval } from './developer.ts';
 import { localGreeting, orchestrate, type Call, type Update } from './fabric.ts';
@@ -354,30 +354,9 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
       const active = greeting ? undefined : project;
       const answer = await orchestrate(question, master, team.map(m => m.execute), update, {
         labels, history, signal, preview,
-        projectFiles: active && rankedPaths(active.files, question, inspected).slice(0, 400),
-        readableCount: active?.readable.length,
-        mentionedFiles: active?.readable.filter(path => question.includes(path.split('/').at(-1)!)).slice(0, batchSize),
+        ...inspectionOptions(active, question, inspected, signal, approve,
+          () => { rows[0].phase = 'reading'; }, text => add({ author: 'Atlas · Source', text })),
         largeTasks: team.map(member => !!member.edit || !!member.largeTasks),
-        approveWorkers: detail => approve('Share source', 'Send these files to the listed workers for analysis?\n' + detail),
-        onInspect: active && (async requested => {
-          if (!active.readable.length) throw new Error('No eligible source files in this directory. Check the folder and Git ignore rules.');
-          const paths = requested.length ? requested : rankedPaths(active.readable, question, inspected).slice(0, batchSize);
-          if (paths.some(path => !active.readable.includes(path))) throw new Error('File outside inspection scope.');
-          const tracked = new Set(active.files);
-          const list = paths.map(path => path + (tracked.has(path) ? '' : ' (read only)')).join('\n');
-          if (!await approve('Read source', 'Send ' + paths.length + ' of ' + active.readable.length +
-            ' candidates to Atlas (local Codex) for analysis? Large files may be excerpted.\n' + list)) return;
-          signal.throwIfAborted();
-          rows[0].phase = 'reading';
-          const inspection = await inspectSources(active, paths, signal);
-          if (!inspection.files.length) throw new Error('No readable files in this batch. Check file sizes and permissions.');
-          for (const file of inspection.files) inspected.add(file.path);
-          const excerpts = inspection.files.filter(file => file.excerpt).map(file => file.path);
-          add({ author: 'Atlas · Source', text: inspection.files.length + '/' + active.readable.length + ' files this turn' +
-            (excerpts.length ? '\nExcerpts · ' + excerpts.join(', ') : '') +
-            (inspection.skipped.length ? '\nSkipped · ' + inspection.skipped.join(', ') : '') });
-          return inspection;
-        }),
         onDevelopment: async plan => {
           if (pending) throw new Error('Apply or discard the pending proposal first.');
           const result = await guidedDevelopment(plan, {

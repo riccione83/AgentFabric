@@ -1,6 +1,6 @@
 # AgentFabric
 
-**One terminal for Codex and Claude across local and remote machines.**
+**Coordinate Codex and Claude across machines from the terminal or a local browser.**
 
 [![Node.js](https://img.shields.io/badge/Node.js-22.21%2B-417E38)](https://nodejs.org/) [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
@@ -8,13 +8,13 @@ Ask a question about a codebase, compare independent reviews, or take a small ch
 
 Give Atlas a goal, optionally select up to four worker slots, and watch the assignments run in parallel. Atlas uses your local Codex CLI to plan the work, compare the replies, and write one answer in the language of your request.
 
-[Quick start](#quick-start) · [Controls](#terminal-controls) · [Remote workers](#remote-workers) · [Windows workers](#windows-workers) · [Project inspection](#inspect-a-project) · [Code review](#assisted-code-changes-in-agentfabric) · [Development](#development)
+[Quick start](#quick-start) · [Studio](#agentfabric-studio) · [Controls](#terminal-controls) · [Remote workers](#remote-workers) · [Windows workers](#windows-workers) · [Project inspection](#inspect-a-project) · [Code review](#assisted-code-changes-in-agentfabric) · [Development](#development)
 
 > **Experimental.** Use trusted machines and prefer a private VPN across networks. Each CLI uses its own credentials and may send prompts or source code to its provider. Keep LAN ports private and restrict remote access to trusted controllers.
 
 ## Quick start
 
-Use Node.js 22.21+ or 24, npm, and an authenticated Codex CLI on the controller. For a mixed team, install and sign in to a Claude CLI that supports `--safe-mode`. Basic chat has no npm runtime dependencies.
+Use Node.js 22.21+ or 24, npm, and an authenticated Codex CLI on the controller. For a mixed team, install and sign in to a Claude CLI that supports `--safe-mode`. Terminal chat can run without npm dependencies. Run `npm ci` in the checkout for Studio and development.
 
 In an interactive terminal at the root of your AgentFabric checkout, run
 
@@ -33,6 +33,26 @@ might look stalled. Compare their findings and recommend one design.
 ```
 
 Press **F3** to read assignments and individual replies while Atlas works. The chat shows elapsed time and completed assignments. A LAN heartbeat indicates that the worker is responsive. It cannot measure model progress.
+
+## AgentFabric Studio
+
+![AgentFabric Studio showing a formatted Atlas answer, Python code and Agent Radar](docs/studio.png)
+
+After `npm ci`, run `npm run web` from the checkout. If you installed the launcher with `npm run setup`, open any project directory and run
+
+```sh
+agentfabric --web
+```
+
+Studio opens your browser automatically. Keep the terminal running, press Enter there to reopen the page, and use Ctrl+C to stop the local server. Use `agentfabric --atlas-model <id> --web` to pick a coordinator model.
+
+- Atlas streams Markdown with headings, lists, tables and syntax-highlighted code. Copy an entire answer or an individual code block.
+- In Agent Radar, toggle up to four workers. **Add worker** scans the LAN or connects by IPv4 and password. Click an assignment or contribution in chat to expand it.
+- Start a new chat, filter recent conversations, or switch themes. The tab stores up to 40 chats with 100 messages each in session storage, subject to browser storage limits. The last 8,000 characters of each conversation provide context.
+- Drop a small text file onto the composer to insert its contents into your message. The full prompt, including pasted text, is limited to 4,000 characters. Sending it shares that text with Atlas and potentially delegated workers.
+- Use natural language for inspection or guided changes. Review the proposed scope and diffs before approving. F5 stops a turn, F6 toggles Radar, F7 toggles Auto Approve and F8 approves a request. Auto Approve starts off on each page load. Manual slash commands are available in the terminal.
+
+Studio binds to `127.0.0.1:7480`. Its private launch link grants access to the workspace and should never be shared. One turn can run at a time. Reloading during a turn interrupts it. UI assets are bundled locally at startup. Restart Studio after changing them. AI providers still receive the prompts and files you share.
 
 ## Use AgentFabric in another repository
 
@@ -255,9 +275,10 @@ The project runs TypeScript directly through Node.js. There is no build step. Th
 
 | Command | Purpose |
 | --- | --- |
-| `npm ci` | Install pinned development dependencies |
+| `npm ci` | Install pinned Studio and development dependencies |
 | `npm run check` | Run strict TypeScript checks |
 | `npm test` | Exercise orchestration, terminal helpers, cancellation and assisted edits |
+| `npm run test:studio` | Run the isolated browser test with Google Chrome installed |
 | `npm run test:lan` | Exercise UDP discovery, TLS pairing, feedback and cancellation on loopback |
 
 ### Repository layout
@@ -265,6 +286,7 @@ The project runs TypeScript directly through Node.js. There is no build step. Th
 | Location | Responsibility |
 | --- | --- |
 | [cli.mjs](cli.mjs) and [scripts/](scripts/) | Executable entry point and local setup |
+| [studio/](studio/) and [src/studio.ts](src/studio.ts) | React browser UI and loopback HTTP server |
 | [src/master.ts](src/master.ts) and [src/tui.ts](src/tui.ts) | Team selection, terminal chat and Radar |
 | [src/atlas.ts](src/atlas.ts), [src/fabric.ts](src/fabric.ts) and [src/agent.ts](src/agent.ts) | Streaming, routing, delegation and CLI adapters |
 | [src/project.ts](src/project.ts) | Project inventory, source selection and test detection |
