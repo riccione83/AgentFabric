@@ -64,6 +64,10 @@ flowchart LR
 
 Atlas answers directly by default. Standalone greetings such as `Ciao`, `Buongiorno` and `Hello Atlas` get a fixed local reply without planning or model calls. A greeting followed by a request goes through normal routing. Other direct replies take one model call. Selected workers are available on demand. Ask for a specific worker or a second opinion to request delegation. Press **Enter** without selecting anyone for an Atlas-only session. Guided edits still need two local agents.
 
+In full-screen chat, Atlas keeps a local Codex app server running over stdio and streams direct answers and summaries as text arrives. A delegation message identifies each worker before it returns a result. Press **F5** to stop. Incomplete replies stay visible but are excluded from future context.
+
+Each request uses a separate ephemeral read-only thread with the chat context managed by AgentFabric. The app server uses your local Codex configuration and authentication. If the server is unavailable before submission, Atlas falls back to the standard CLI without streaming. A submitted request is never automatically replayed. Plain chat and single runs still use the standard CLI.
+
 To choose a GPT model for Atlas, launch `agentfabric --atlas-model <id>` using a model available to your local Codex CLI. Put this option first. It applies to planning, direct replies, source inspection and synthesis. Workers keep their own defaults. An unavailable model raises an error.
 
 A delegated turn with *N* assignments normally makes *N + 2* calls including planning and synthesis. A single run with an explicit worker list requires one task per listed slot.

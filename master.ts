@@ -1,3 +1,4 @@
+import { liveAtlas } from './atlas.ts';
 import { openProject } from './project.ts';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
@@ -155,7 +156,9 @@ async function interactive(atlas: Call, visual: boolean) {
     }
     if (!terminal) {
       const project = self ? undefined : await openProject(process.cwd(), override);
-      return await chat(team, atlas, project, model);
+      const session = await liveAtlas(atlas, model);
+      try { return await chat(team, session.call, project, model); }
+      finally { await session.close(); }
     }
     const summary = 'Atlas · ' + (model ?? 'codex') + ' · Workers · ' + team.map(m => m.label).join(', ');
     console.error(summary + '\n/team · /paste · /reset · /exit');

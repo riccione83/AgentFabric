@@ -740,3 +740,98 @@ test('Python project repairs only its implementation and rolls back both files',
     assert.equal(await git('status', '--porcelain'), '');
   });
 });
+
+test('stream direct replies and synthesis without displaying routing decisions', async () => {
+  const shown: string[] = [];
+  const chat = { labels: ['codex'], history: '', preview: (text: string) => shown.push(text) };
+  const direct = await orchestrate('Explain a mesh', async (_, __, ___, preview) => {
+    preview?.('ANS');
+    preview?.('ANSWER A mesh');
+    assert.deepEqual(shown, ['A mesh']);
+    return 'ANSWER A mesh connects peers.';
+  }, [async () => assert.fail()], () => {}, chat);
+  assert.equal(direct, 'A mesh connects peers.');
+  let calls = 0;
+  const result = await orchestrate('Ask Codex', async (_, __, ___, preview) => {
+    if (++calls === 1) {
+      const plan = '[{"slot":1,"name":"Ada","task":"Review"}]';
+      preview?.(plan);
+      return plan;
+    }
+    preview?.('Summary');
+    return 'Summary complete';
+  }, [async () => 'OK'], () => {}, chat);
+  assert.equal(result, 'Summary complete');
+  assert.deepEqual(shown, ['A mesh', 'Summary']);
+});
+
+test('chat announces delegation before completion and replaces the streaming draft', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify, stripVTControlCharacters } = await import('node:util');
+  const { stderr } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import { chat } from './tui.ts';
+    process.stdin.setRawMode = () => {};
+    Object.assign(process.stderr, { columns: 90, rows: 30 });
+    const draw = () => process.stderr.emit('resize');
+    const worker = async () => { draw(); return 'OK'; };
+    let calls = 0;
+    const done = chat([{label: 'codex@localhost', execute: worker}], async (_, __, ___, preview) => {
+      if (++calls === 1) return '[{"slot":1,"name":"Ada","task":"Hidden assignment"}]';
+      preview('Partial answer');
+      draw();
+      return 'Final answer';
+    });
+    process.stdin.emit('keypress', 'Ask Codex', { name: 'a' });
+    process.stdin.emit('keypress', '', { name: 'return' });
+    await new Promise(resolve => setImmediate(resolve));
+    draw();
+    process.stdin.emit('keypress', '', { name: 'f10' });
+    await done;
+  `], { timeout: 5000 });
+  const frames = stripVTControlCharacters(stderr);
+  assert.match(frames, /Delegating to Ada.*Partial answer.*Final answer/s);
+  assert.equal(frames.match(/Partial answer/g)?.length, 1);
+  assert.doesNotMatch(frames, /"slot":/);
+});
+
+test('Atlas reuses stdio, separates threads and streams again after cancellation',
+  { skip: process.platform === 'win32', timeout: 10000 }, async () => {
+    const { liveAtlas } = await import('./atlas.ts');
+    const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const dir = await mkdtemp(join(tmpdir(), 'atlas-test-'));
+    const path = process.env.PATH;
+    try {
+      await writeFile(join(dir, 'codex'), `#!/usr/bin/env node
+        let n = 0;
+        const send = value => console.log(JSON.stringify(value));
+        require('node:readline').createInterface({input: process.stdin}).on('line', line => {
+          const { id, method, params } = JSON.parse(line);
+          if (method === 'initialize') send({id, result: {}});
+          if (method === 'thread/start') send({id, result: {thread: {id: String(++n)}}});
+          if (method !== 'turn/start') return;
+          const threadId = params.threadId;
+          const delta = text => send({method: 'item/agentMessage/delta', params: {threadId, itemId: 'a', delta: text}});
+          delta('part');
+          if (params.input[0].text === 'stop') return;
+          delta(threadId);
+          send({method:'turn/completed', params:{threadId, turn:{status:'completed'}}});
+        });
+      `, { mode: 0o700 });
+      process.env.PATH = dir + ':' + path;
+      const session = await liveAtlas(async () => assert.fail('unexpected fallback'));
+      try {
+        const seen: string[] = [];
+        assert.equal(await session.call('first', undefined, undefined, text => seen.push(text)), 'part1');
+        assert.deepEqual(seen, ['part', 'part1']);
+        assert.equal(await session.call('second'), 'part2');
+        const controller = new AbortController();
+        await assert.rejects(session.call('stop', undefined, controller.signal, () => controller.abort()), { name: 'AbortError' });
+        assert.equal(await session.call('again'), 'part1');
+      } finally { await session.close(); }
+    } finally {
+      process.env.PATH = path;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
