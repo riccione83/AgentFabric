@@ -116,12 +116,21 @@ The full-screen interface needs at least 48 columns and 15 rows. On macOS, hold 
 | Chat | F1 or `/help` | Show shortcuts |
 | Chat | F2 or `/team` | List selected workers |
 | Chat | F3 or Tab | Toggle assignments and replies |
+| Chat or Radar | F7 | Toggle Auto Approve, including a pending F8 request |
 | Chat or Radar | F6 | Toggle Agent Radar without losing the draft or scroll position |
 | Active turn | F5, Esc, Ctrl+C or `/stop` | Cancel the entire turn and keep the team |
 | Chat | ↑ / ↓ · Page Up / Down · End | Scroll or jump to the latest message |
 | Input | Ctrl+U · `/paste` | Clear the draft or begin multiline input. Finish with `/end` on its own line |
 | Chat | `/reset` | Clear messages, context and any pending edit |
 | Idle | F10 or `/exit` | End the session |
+
+### Auto Approve
+
+Press **F7** in chat, in Radar or while reviewing a request. Enabling it accepts a pending request immediately. The indicator below the title shows the current mode. Every session starts with Auto Approve off. Press **F7** again to restore manual approval for subsequent steps. `/reset` also turns it off.
+
+**Auto Approve covers every F8 prompt.** This includes sending source to Atlas and selected local or remote workers, applying changes, running project tests and repairs, committing tested changes, pushing commits and opening a draft pull request. Use it only with trusted projects, workers and destinations. Each automatic decision is marked in chat. Review and test checks still apply. Manual commands such as `/apply <code>` stay manual. No pull request is merged automatically.
+
+Switching the mode off does not cancel work already approved. Use **F5** to stop an active turn where possible. A push already in progress cannot be stopped from the chat.
 
 **Agent Radar** shows Atlas and each worker, elapsed time, task, connection state and running, completed and failed counts. Network workers with telemetry also show the age of their last signal. Local availability indicates a configured slot, not a provider health check. Narrow layouts shorten task text. Press F6 to resume typing, or F1 or F2 to open help or the team in chat.
 
@@ -188,7 +197,7 @@ Add a count of idle workers to Agent Radar, test the change and open a draft pul
 
 Atlas uses the planning turn to choose between discussion and development. It selects one allowlisted TypeScript module and suggests a branch name. For production changes, the author also writes one to five regression tests. Atlas appends these to `tests/test.ts` without replacing existing cases. The reviewer sees the code and new tests together. It has not read the full repository at this point. Check the proposed scope before proceeding.
 
-Use **F8** to approve the current step or **Esc** to decline. Scroll with the arrow keys or Page Up and Page Down. Return to the bottom with End to approve.
+With [Auto Approve](#auto-approve) off, use **F8** to approve the current step or **Esc** to decline. Scroll with the arrow keys or Page Up and Page Down. Return to the bottom with End to approve.
 
 | Approval | What Atlas does next | If declined |
 | --- | --- | --- |
