@@ -69,12 +69,26 @@ function projectRouting(files: string[]) {
   ].join(' ');
 }
 
+// Match the whole message so a greeting never swallows a task or delegation.
+export function localGreeting(text: string) {
+  const match = /^(ciao|salve|buongiorno|buonasera|hi|hello|hey)(?:,? +atlas)?[ !.,👋😊🙂]*$/iu.exec(text.trim());
+  if (!match) return;
+  const greeting = match[1].toLowerCase();
+  return greeting[0].toUpperCase() + greeting.slice(1) +
+    (['hi', 'hello', 'hey'].includes(greeting) ? '! How can I help?' : '! Come posso aiutarti?');
+}
+
 export async function orchestrate(goal: string, master: Call, workers: Call[], update: Update, chat?: Chat) {
   const signal = chat?.signal;
   signal?.throwIfAborted();
   const objective = bounded(goal, 4000);
   const count = workers.length;
   if ((!chat && !count) || count > 4) throw new Error('Choose 1 to 4 workers.');
+  const greeting = chat && localGreeting(objective);
+  if (greeting) {
+    update(0, 'completed');
+    return greeting;
+  }
   update(0, 'planning');
   signal?.throwIfAborted();
   const raw = await master(chat ? (

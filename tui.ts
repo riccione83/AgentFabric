@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { openProject, projectSource, type Project } from './project.ts';
 import { improve } from './improve.ts';
 import { develop, gitStatus, guidedDevelopment, type Approval } from './developer.ts';
-import { orchestrate, type Call, type Update } from './fabric.ts';
+import { localGreeting, orchestrate, type Call, type Update } from './fabric.ts';
 
 export type Member = { label: string; execute: Call; edit?: Call; connected?: () => boolean; live?: boolean; canCancel?: boolean };
 type Message = { author: string; text: string; detail?: boolean; error?: boolean };
@@ -288,8 +288,9 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
     add({ author: 'You', text: question });
     try {
       const signal = turn.signal;
-      await refreshProject();
-      const active = project;
+      const greeting = localGreeting(question);
+      if (!greeting) await refreshProject();
+      const active = greeting ? undefined : project;
       const answer = await orchestrate(question, master, team.map(m => m.execute), update, {
         labels, history, signal,
         projectFiles: active && [...new Set(active.files.filter(path => question.includes(path)).concat(active.files.slice(0, 400)))].slice(0, 400),

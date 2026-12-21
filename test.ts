@@ -123,11 +123,22 @@ test('preserve selection order and reject invalid or repeated slots', () => {
   for (const input of ['', '1,1', '0', '6', '1,2,3,4,5', '-1']) assert.throws(() => selection(input, 5));
 });
 
+test('standalone greetings skip planning, the model and every worker', async () => {
+  const unexpected = async () => assert.fail('unexpected model call');
+  for (const input of ['Ciao', ' CIAO, Atlas! 😊 ', 'Buongiorno!', 'Hello 👋']) {
+    const events: string[] = [];
+    const answer = await orchestrate(input, unexpected, [unexpected], (index, phase) =>
+      events.push(index + ' ' + phase), { labels: ['codex'], history: 'earlier turn' });
+    assert.match(answer, input.startsWith('Hello') ? /How can I help/ : /Come posso aiutarti/);
+    assert.deepEqual(events, ['0 completed']);
+  }
+});
+
 test('Atlas replies directly in one call with or without available workers', async () => {
   for (const labels of [[], ['codex', 'claude']]) {
     let calls = 0;
     const events: string[] = [];
-    const answer = await orchestrate('Ciao', async prompt => {
+    const answer = await orchestrate('Ciao, come stai?', async prompt => {
       calls++;
       assert.match(prompt, /"mode":"direct"/);
       assert.match(prompt, /Ciao/);
@@ -143,7 +154,7 @@ test('Atlas replies directly in one call with or without available workers', asy
 test('Atlas rejects malformed direct answers and cannot bypass an explicit CLI team', async () => {
   const worker = async () => assert.fail('unexpected delegation');
   for (const answer of [undefined, 1, ' ', 'x'.repeat(32001)]) {
-    await assert.rejects(orchestrate('Hi', async () => JSON.stringify({ mode: 'direct', answer }),
+    await assert.rejects(orchestrate('How are you?', async () => JSON.stringify({ mode: 'direct', answer }),
       [worker], () => {}, { labels: ['codex'], history: '' }), /Empty or oversized/);
   }
   await assert.rejects(orchestrate('Hi', async () => '{"mode":"direct","answer":"Hi"}',

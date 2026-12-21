@@ -62,7 +62,7 @@ flowchart LR
     S --> R
 ```
 
-Atlas answers directly by default. Greetings, ordinary questions and follow-ups take one model call when answered directly. Selected workers are available on demand. Ask for a specific worker or a second opinion to request delegation. Press **Enter** without selecting anyone for an Atlas-only session. Guided edits still need two local agents.
+Atlas answers directly by default. Standalone greetings such as `Ciao`, `Buongiorno` and `Hello Atlas` get a fixed local reply without planning or model calls. A greeting followed by a request goes through normal routing. Other direct replies take one model call. Selected workers are available on demand. Ask for a specific worker or a second opinion to request delegation. Press **Enter** without selecting anyone for an Atlas-only session. Guided edits still need two local agents.
 
 To choose a GPT model for Atlas, launch `agentfabric --atlas-model <id>` using a model available to your local Codex CLI. Put this option first. It applies to planning, direct replies, source inspection and synthesis. Workers keep their own defaults. An unavailable model raises an error.
 
