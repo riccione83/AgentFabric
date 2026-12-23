@@ -231,9 +231,13 @@ try {
   if (goal === '--help' || goal === '-h') {
     console.log('agentfabric   Interactive chat in the current folder\n' +
       'agentfabric --atlas-model <id>   Select the coordinator model only (place first)\n' +
+      'agentfabric --web       Open AgentFabric Studio in your browser\n' +
       'agentfabric --project   Show project and test command offline\n' +
       'agentfabric --test-command <program> [args]   Use this test command in interactive mode\n' +
       'agentfabric --plain   Plain chat only\nagentfabric "goal" [codex,claude]   Single chat turn');
+  } else if (goal === '--web') {
+    const { launchStudio } = await import('./studio.ts');
+    await launchStudio(atlas, model, localTeam, self);
   } else if (goal === '--project') {
     const project = await openProject(process.cwd());
     console.log(JSON.stringify({ directory: project.cwd, root: project.root, files: project.files.length, readable: project.readable.length,

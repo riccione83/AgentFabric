@@ -3,8 +3,9 @@
     "target": "ES2023",
     "module": "NodeNext",
     "strict": true,
+    "jsx": "react-jsx",
     "noEmit": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["src/**/*.ts", "tests/**/*.ts"]
+  "include": ["src/**/*.ts", "tests/**/*.ts", "studio/**/*.tsx"]
 }

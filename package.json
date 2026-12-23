@@ -3,18 +3,34 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=22.21" },
+  "engines": {
+    "node": ">=22.21"
+  },
   "scripts": {
+    "web": "node src/master.ts --web",
     "start": "node src/master.ts",
     "remote": "node src/worker.ts --remote",
     "worker": "node src/worker.ts --serve",
     "test": "node --test tests/test.ts",
     "test:lan": "node --test tests/lan.test.ts",
+    "test:studio": "node --test tests/studio.test.ts",
     "check": "tsc --noEmit",
     "setup": "node scripts/setup.mjs"
   },
   "devDependencies": {
     "@types/node": "22.19.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "playwright-core": "^1.66.1",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1"
   }
 }

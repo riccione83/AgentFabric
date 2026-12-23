@@ -12,7 +12,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 export const sources = [
   'src/agent.ts', 'src/atlas.ts', 'src/developer.ts', 'src/discovery.ts', 'src/fabric.ts',
   'src/improve.ts', 'src/lan.ts', 'src/master.ts', 'src/project.ts', 'src/prompt.ts',
-  'src/support.ts', 'src/tui.ts', 'src/worker.ts', 'tests/lan.test.ts', 'tests/test.ts',
+  'src/studio.ts', 'src/support.ts', 'src/tui.ts', 'src/worker.ts', 'tests/lan.test.ts', 'tests/test.ts',
 ];
 
 export function parseRequest(request: string) {
@@ -107,7 +107,7 @@ async function check(snapshot: Map<string, string>, signal?: AbortSignal) {
     await writeFile(join(cwd, 'package.json'), '{"type":"module"}');
     // Resolve the compiler API used to check generated test callbacks in the temporary copy.
     await mkdir(join(cwd, 'node_modules'));
-    await symlink(join(root, 'node_modules/typescript'), join(cwd, 'node_modules/typescript'), 'junction');
+    for (const module of ['typescript', 'esbuild']) await symlink(join(root, 'node_modules', module), join(cwd, 'node_modules', module), 'junction');
     await promisify(execFile)(process.execPath, [
       join(root, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict', '--target', 'es2023',
       '--module', 'nodenext', '--allowImportingTsExtensions', '--typeRoots', join(root, 'node_modules/@types'),

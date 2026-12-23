@@ -1,7 +1,7 @@
 import { emitKeypressEvents, type Key } from 'node:readline';
 import { stripVTControlCharacters } from 'node:util';
 import { endpoint, validPassword } from './lan.ts';
-import { batchSize, inspectSources, openProject, rankedPaths, type Project } from './project.ts';
+import { inspectionOptions, openProject, type Project } from './project.ts';
 import { improve } from './improve.ts';
 import { develop, gitStatus, guidedDevelopment, type Approval } from './developer.ts';
 import { localGreeting, orchestrate, type Call, type Update } from './fabric.ts';
@@ -226,6 +226,7 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
   type DeveloperProposal = Awaited<ReturnType<typeof develop>>;
   let pending: Awaited<ReturnType<typeof improve>> | DeveloperProposal | undefined;
   let session: DeveloperProposal | undefined;
+  let autoApprove = false;
   let approval: { stage: string; visible: boolean; decide: (ok: boolean) => void } | undefined;
   const editors = team.flatMap((member, i) => member.edit ? [{ call: member.edit, i: i + 1 }] : []).slice(0, 2);
   let cached: string[] = [], cachedWidth = 0;
@@ -304,11 +305,18 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
     rows[0].phase = phase;
   };
   const approve: Approval = (stage, text) => new Promise(resolve => {
-    radar = false;
-    scroll = 0;
+    if (!autoApprove) {
+      radar = false;
+      scroll = 0;
+    }
     rows[0].phase = 'approval';
-    add({ author: 'Atlas · ' + stage, text });
+    const message = { author: 'Atlas · ' + stage, text };
+    add(message);
     approval = { stage, visible: false, decide(ok) {
+      if (ok && autoApprove) {
+        message.author = 'Auto-approved · ' + stage;
+        cachedWidth = 0;
+      }
       approval = undefined;
       rows[0].phase = 'working';
       if (ok && stage === 'Publish PR') {
@@ -317,6 +325,7 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
       }
       resolve(ok);
     } };
+    if (autoApprove) approval.decide(true);
   });
   function reportDevelopment(text: string) {
     if (rows[0].phase === 'reviewing') update(editors[1].i, 'completed');
@@ -345,30 +354,9 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
       const active = greeting ? undefined : project;
       const answer = await orchestrate(question, master, team.map(m => m.execute), update, {
         labels, history, signal, preview,
-        projectFiles: active && rankedPaths(active.files, question, inspected).slice(0, 400),
-        readableCount: active?.readable.length,
-        mentionedFiles: active?.readable.filter(path => question.includes(path.split('/').at(-1)!)).slice(0, batchSize),
+        ...inspectionOptions(active, question, inspected, signal, approve,
+          () => { rows[0].phase = 'reading'; }, text => add({ author: 'Atlas · Source', text })),
         largeTasks: team.map(member => !!member.edit || !!member.largeTasks),
-        approveWorkers: detail => approve('Share source', 'Send these files to the listed workers for analysis?\n' + detail),
-        onInspect: active && (async requested => {
-          if (!active.readable.length) throw new Error('No eligible source files in this directory. Check the folder and Git ignore rules.');
-          const paths = requested.length ? requested : rankedPaths(active.readable, question, inspected).slice(0, batchSize);
-          if (paths.some(path => !active.readable.includes(path))) throw new Error('File outside inspection scope.');
-          const tracked = new Set(active.files);
-          const list = paths.map(path => path + (tracked.has(path) ? '' : ' (read only)')).join('\n');
-          if (!await approve('Read source', 'Send ' + paths.length + ' of ' + active.readable.length +
-            ' candidates to Atlas (local Codex) for analysis? Large files may be excerpted.\n' + list)) return;
-          signal.throwIfAborted();
-          rows[0].phase = 'reading';
-          const inspection = await inspectSources(active, paths, signal);
-          if (!inspection.files.length) throw new Error('No readable files in this batch. Check file sizes and permissions.');
-          for (const file of inspection.files) inspected.add(file.path);
-          const excerpts = inspection.files.filter(file => file.excerpt).map(file => file.path);
-          add({ author: 'Atlas · Source', text: inspection.files.length + '/' + active.readable.length + ' files this turn' +
-            (excerpts.length ? '\nExcerpts · ' + excerpts.join(', ') : '') +
-            (inspection.skipped.length ? '\nSkipped · ' + inspection.skipped.join(', ') : '') });
-          return inspection;
-        }),
         onDevelopment: async plan => {
           if (pending) throw new Error('Apply or discard the pending proposal first.');
           const result = await guidedDevelopment(plan, {
@@ -498,8 +486,10 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
     return lines;
   }
   function view(width: number, height: number) {
-    if (radar) return renderRadar(width, height);
-    const lines = header(details ? 'Contributions' : 'Chat', width);
+    const lines = radar ? renderRadar(width, height) : header(details ? 'Contributions' : 'Chat', width);
+    const mode = autoApprove ? ' F7 Auto Approve ON ' : ' F7 Auto Approve OFF ';
+    lines[1] = dim('──') + (autoApprove ? gold(mode) : dim(mode)) + dim('─'.repeat(width - mode.length - 2));
+    if (radar) return lines;
     const online = team.filter(member => member.connected?.() ?? true).length;
     if (width >= 64) lines[0] += dim('     ·     ') + mint(team.length ? online + '/' + team.length + ' available' : 'Atlas solo');
     const now = Date.now();
@@ -562,6 +552,12 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
     notice = '';
     if (key.name === 'paste-start') { paste = true; return; }
     if (key.name === 'paste-end') { paste = false; return; }
+    if (!paste && key.name === 'f7') {
+      autoApprove = !autoApprove;
+      notice = autoApprove ? 'Auto ON · share files, edit, test, push PRs' : 'Auto OFF · F8 to approve each step';
+      if (autoApprove) approval?.decide(true);
+      return;
+    }
     if (approval) {
       if (paste) return;
       if (key.name === 'escape') approval.decide(false);
@@ -590,6 +586,7 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
         '/team · workers    /reset · clear chat    /paste · multiline input',
         '/project · show project directory and test command',
         '/improve tui.ts <goal> · share source with local agents and the last answer with the author.',
+        'F7 · toggle automatic F8 approvals, including pending requests, source sharing, tests, commits and draft PRs. /reset turns it off.',
         'Ask for a project change in chat. F8 approves the current step, Esc declines.',
         '/dev <slug> <file> <goal> · propose a change on a branch',
         '/diff · review    /apply <code> · save    /discard · reject',
@@ -628,7 +625,7 @@ export function chat(team: Member[], master: Call, project?: Project, model = 'C
         void codeCommand(question);
         return;
       }
-      if (question === '/reset') { inspected.clear(); pending = session = undefined; lastAnswer = history = ''; messages = []; resetRows(); cachedWidth = scroll = 0; return; }
+      if (question === '/reset') { autoApprove = false; inspected.clear(); pending = session = undefined; lastAnswer = history = ''; messages = []; resetRows(); cachedWidth = scroll = 0; return; }
       if (question === '/project') { add({ author: 'Project', text: projectInfo() }); scroll = 0; return; }
       if (question === '/team') return showTeam();
       void submit(question);

@@ -958,3 +958,64 @@ test('project inspection passes context and dispatches only approved files in pa
   assert.match(await run(true, assignments, false), /No source shared/);
   await assert.rejects(run(true, [{ ...assignments[0], files: ['../other.py'] }]), /unapproved/);
 });
+
+test('F7 approves pending and future requests, toggles in Radar and resets to manual', async () => {
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { stripVTControlCharacters } from 'node:util';
+    import { chat } from './src/tui.ts';
+    import { openProject } from './src/project.ts';
+    const project = await openProject('src');
+    const path = project.readable.find(file => file.endsWith('prompt.ts'));
+    assert.ok(path);
+    process.stdin.setRawMode = () => {};
+    Object.assign(process.stderr, { columns: 90, rows: 36 });
+    let frame = '', calls = 0, workers = 0;
+    process.stderr.write = chunk => { frame += stripVTControlCharacters(chunk); return true; };
+    const press = (name, text = '') => process.stdin.emit('keypress', text, { name });
+    const draw = () => { frame = ''; process.stderr.emit('resize'); return frame; };
+    const waitFor = async text => {
+      for (let i = 0; i < 300; i++) {
+        if (draw().includes(text)) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw new Error('Missing frame: ' + text);
+    };
+    const submit = text => { press('x', text); press('return'); };
+    const done = chat([{label: 'codex@localhost', edit: async () => '', execute: async () => {
+      workers++;
+      return 'checked';
+    }}], async () => {
+      calls++;
+      if (calls === 1) return JSON.stringify({mode:'inspect', files:[path]});
+      if (calls === 2) return JSON.stringify([{slot:1, task:'review', files:[path]}]);
+      return 'Combined answer';
+    }, project);
+    assert.match(draw(), /Auto Approve OFF/);
+    press('paste-start'); press('f7'); press('paste-end');
+    assert.match(draw(), /Auto Approve OFF/);
+    submit('Inspect prompt.ts');
+    await waitFor('Approval · Read source');
+    assert.equal(calls, 1);
+    press('f7');
+    await waitFor('Combined answer');
+    assert.equal(workers, 1);
+    assert.match(draw(), /Auto Approve ON.*Auto-approved · Read source.*Auto-approved · Share source/s);
+    press('f6'); press('f7');
+    assert.match(draw(), /Agent Radar.*Auto Approve OFF/s);
+    press('f6');
+    calls = 0;
+    submit('Inspect prompt.ts again');
+    await waitFor('Approval · Read source');
+    press('escape');
+    await waitFor('Cancelled. No source shared.');
+    assert.equal(calls, 1);
+    press('f7');
+    submit('/reset');
+    assert.match(draw(), /Auto Approve OFF/);
+    press('f10');
+    await done;
+  `], { timeout: 10000 });
+});
